@@ -2,102 +2,47 @@
 
 namespace App\Services;
 
-use App\Jobs\BatchTrafficFetchJob;
+use App\Jobs\StatServerJob;
+use App\Jobs\StatUserJob;
+use App\Jobs\TrafficFetchJob;
 use App\Models\Order;
 use App\Models\Plan;
+use App\Models\Server;
 use App\Models\User;
-use Illuminate\Support\Facades\Bus;
+use App\Services\Plugin\HookManager;
+use App\Services\TrafficResetService;
+use App\Models\TrafficResetLog;
+use App\Utils\Helper;
+use Illuminate\Support\Facades\Hash;
 
 class UserService
 {
-    private function calcResetDayByMonthFirstDay()
+    /**
+     * Get the remaining days until the next traffic reset for a user.
+     * This method reuses the TrafficResetService logic for consistency.
+     */
+    public function getResetDay(User $user): ?int
     {
-        $today = date('d');
-        $lastDay = date('d', strtotime('last day of +0 months'));
-        return $lastDay - $today;
-    }
+        // Use TrafficResetService to calculate the next reset time
+        $trafficResetService = app(TrafficResetService::class);
+        $nextResetTime = $trafficResetService->calculateNextResetTime($user);
 
-    private function calcResetDayByExpireDay(int $expiredAt)
-    {
-        $day = date('d', $expiredAt);
-        $today = date('d');
-        $lastDay = date('d', strtotime('last day of +0 months'));
-        if ((int) $day >= (int) $today && (int) $day >= (int) $lastDay) {
-            return $lastDay - $today;
-        }
-        if ((int) $day >= (int) $today) {
-            return $day - $today;
-        }
-
-        return $lastDay - $today + $day;
-    }
-
-    private function calcResetDayByYearFirstDay(): int
-    {
-        $nextYear = strtotime(date("Y-01-01", strtotime('+1 year')));
-        return (int) (($nextYear - time()) / 86400);
-    }
-
-    private function calcResetDayByYearExpiredAt(int $expiredAt): int
-    {
-        $md = date('m-d', $expiredAt);
-        $nowYear = strtotime(date("Y-{$md}"));
-        $nextYear = strtotime('+1 year', $nowYear);
-        if ($nowYear > time()) {
-            return (int) (($nowYear - time()) / 86400);
-        }
-        return (int) (($nextYear - time()) / 86400);
-    }
-
-    public function getResetDay(User $user)
-    {
-        if (!isset($user->plan)) {
-            $user->plan = Plan::find($user->plan_id);
-        }
-        if ($user->expired_at <= time() || $user->expired_at === NULL)
+        if (!$nextResetTime) {
             return null;
-        // if reset method is not reset
-        if ($user->plan->reset_traffic_method === 2)
-            return null;
-        switch (true) {
-            case ($user->plan->reset_traffic_method === NULL): {
-                $resetTrafficMethod = admin_setting('reset_traffic_method', 0);
-                switch ((int) $resetTrafficMethod) {
-                    // month first day
-                    case 0:
-                        return $this->calcResetDayByMonthFirstDay();
-                    // expire day
-                    case 1:
-                        return $this->calcResetDayByExpireDay($user->expired_at);
-                    // no action
-                    case 2:
-                        return null;
-                    // year first day
-                    case 3:
-                        return $this->calcResetDayByYearFirstDay();
-                    // year expire day
-                    case 4:
-                        return $this->calcResetDayByYearExpiredAt($user->expired_at);
-                }
-                break;
-            }
-            case ($user->plan->reset_traffic_method === 0): {
-                return $this->calcResetDayByMonthFirstDay();
-            }
-            case ($user->plan->reset_traffic_method === 1): {
-                return $this->calcResetDayByExpireDay($user->expired_at);
-            }
-            case ($user->plan->reset_traffic_method === 2): {
-                return null;
-            }
-            case ($user->plan->reset_traffic_method === 3): {
-                return $this->calcResetDayByYearFirstDay();
-            }
-            case ($user->plan->reset_traffic_method === 4): {
-                return $this->calcResetDayByYearExpiredAt($user->expired_at);
-            }
         }
-        return null;
+
+        // Calculate the remaining days from now to the next reset time
+        $now = time();
+        $resetTimestamp = $nextResetTime->timestamp;
+
+        if ($resetTimestamp <= $now) {
+            return 0; // Reset time has passed or is now
+        }
+
+        // Calculate the difference in days (rounded up)
+        $daysDifference = ceil(($resetTimestamp - $now) / 86400);
+
+        return (int) $daysDifference;
     }
 
     public function isAvailable(User $user)
@@ -169,26 +114,173 @@ class UserService
         return true;
     }
 
-    public function trafficFetch(array $server, string $protocol, array $data, string $nodeIp = null)
+    public function trafficFetch(Server $server, string $protocol, array $data)
     {
+        $server->rate = $server->getCurrentRate();
+        $server = $server->toArray();
+
+        list($server, $protocol, $data) = HookManager::filter('traffic.process.before', [$server, $protocol, $data]);
+        // Compatible with legacy hook
+        list($server, $protocol, $data) = HookManager::filter('traffic.before_process', [$server, $protocol, $data]);
 
         $timestamp = strtotime(date('Y-m-d'));
-        $statService = new StatisticalService();
-        $statService->setStartAt($timestamp);
-        // 获取子节点
-        $childServer = ($server['parent_id'] == null && $nodeIp) ? ServerService::getChildServer($server['id'], $protocol, $nodeIp) : null;
-        foreach ($data as $uid => $v) {
-            $u = $v[0];
-            $d = $v[1];
-            $targetServer = $childServer ?? $server;
-            $statService->statUser($targetServer['rate'], $uid, $u, $d); //如果存在子节点则使用子节点的倍率
-            if (!blank($childServer)) { //如果存在子节点，则给子节点计算流量
-                $statService->statServer($childServer['id'], $protocol, $u, $d);
-            }
-            $statService->statServer($server['id'], $protocol, $u, $d);
-        }
-        collect($data)->chunk(1000)->each(function ($chunk) use ($timestamp, $server, $protocol, $childServer) {
-            BatchTrafficFetchJob::dispatch($server, $chunk->toArray(), $protocol, $timestamp, $childServer);
+        collect($data)->chunk(1000)->each(function ($chunk) use ($timestamp, $server, $protocol) {
+            TrafficFetchJob::dispatch($server, $chunk->toArray(), $protocol, $timestamp);
+            StatUserJob::dispatch($server, $chunk->toArray(), $protocol, 'd');
+            StatServerJob::dispatch($server, $chunk->toArray(), $protocol, 'd');
         });
+    }
+
+    /**
+     * 获取用户流量信息（增加重置检查）
+     */
+    public function getUserTrafficInfo(User $user): array
+    {
+        // 检查是否需要重置流量
+        app(TrafficResetService::class)->checkAndReset($user, TrafficResetLog::SOURCE_USER_ACCESS);
+
+        // 重新获取用户数据（可能已被重置）
+        $user->refresh();
+
+        return [
+            'upload' => $user->u ?? 0,
+            'download' => $user->d ?? 0,
+            'total_used' => $user->getTotalUsedTraffic(),
+            'total_available' => $user->transfer_enable ?? 0,
+            'remaining' => $user->getRemainingTraffic(),
+            'usage_percentage' => $user->getTrafficUsagePercentage(),
+            'next_reset_at' => $user->next_reset_at,
+            'last_reset_at' => $user->last_reset_at,
+            'reset_count' => $user->reset_count,
+        ];
+    }
+
+    /**
+     * 创建用户
+     */
+    public function createUser(array $data): User
+    {
+        $user = new User();
+
+        // 基本信息
+        $user->email = $data['email'];
+        $user->password = Hash::make($data['password'] ?? $user->email);
+        $user->uuid = Helper::guid(true);
+        $user->token = Helper::guid();
+
+        // 默认设置
+        $user->remind_expire = admin_setting('default_remind_expire', 1);
+        $user->remind_traffic = admin_setting('default_remind_traffic', 1);
+        $user->expired_at = null;
+
+        // 可选字段
+        $this->setOptionalFields($user, $data);
+
+        // 处理计划
+        if (isset($data['plan_id'])) {
+            $this->setPlanForUser($user, $data['plan_id'], $data['expired_at'] ?? null);
+        } else {
+            $this->setTryOutPlan(user: $user);
+        }
+
+        return $user;
+    }
+
+    /**
+     * 设置可选字段
+     */
+    private function setOptionalFields(User $user, array $data): void
+    {
+        $optionalFields = [
+            'invite_user_id',
+            'telegram_id',
+            'group_id',
+            'speed_limit',
+            'expired_at',
+            'transfer_enable'
+        ];
+
+        foreach ($optionalFields as $field) {
+            if (array_key_exists($field, $data)) {
+                $user->{$field} = $data[$field];
+            }
+        }
+    }
+
+    /**
+     * 为用户设置计划
+     */
+    private function setPlanForUser(User $user, int $planId, ?int $expiredAt = null): void
+    {
+        $plan = Plan::find($planId);
+        if (!$plan)
+            return;
+
+        $user->plan_id = $plan->id;
+        $user->group_id = $plan->group_id;
+        $user->transfer_enable = $plan->transfer_enable * 1073741824;
+        $user->speed_limit = $plan->speed_limit;
+
+        if ($expiredAt) {
+            $user->expired_at = $expiredAt;
+        }
+    }
+
+    /**
+     * 为用户分配一个新套餐或续费现有套餐
+     *
+     * @param User $user 用户模型
+     * @param Plan $plan 套餐模型
+     * @param int $validityDays 购买天数
+     * @return User 更新后的用户模型
+     */
+    public function assignPlan(User $user, Plan $plan, int $validityDays): User
+    {
+        $user->plan_id = $plan->id;
+        $user->group_id = $plan->group_id;
+        $user->transfer_enable = $plan->transfer_enable * 1073741824;
+        $user->speed_limit = $plan->speed_limit;
+        $user->device_limit = $plan->device_limit;
+
+        if ($validityDays > 0) {
+            $user = $this->extendSubscription($user, $validityDays);
+        }
+
+        $user->save();
+        return $user;
+    }
+
+    /**
+     * 延长用户的订阅有效期
+     *
+     * @param User $user 用户模型
+     * @param int $days 延长天数
+     * @return User 更新后的用户模型
+     */
+    public function extendSubscription(User $user, int $days): User
+    {
+        $currentExpired = $user->expired_at ?? time();
+        $user->expired_at = max($currentExpired, time()) + ($days * 86400);
+
+        return $user;
+    }
+
+    /**
+     * 设置试用计划
+     */
+    private function setTryOutPlan(User $user): void
+    {
+        if (!(int) admin_setting('try_out_plan_id', 0))
+            return;
+
+        $plan = Plan::find(admin_setting('try_out_plan_id'));
+        if (!$plan)
+            return;
+
+        $user->transfer_enable = $plan->transfer_enable * 1073741824;
+        $user->plan_id = $plan->id;
+        $user->group_id = $plan->group_id;
+        $user->expired_at = time() + (admin_setting('try_out_hour', 1) * 3600);
+        $user->speed_limit = $plan->speed_limit;
     }
 }

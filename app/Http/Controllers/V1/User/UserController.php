@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\V1\User;
 
-use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\User\UserChangePassword;
 use App\Http\Requests\User\UserTransfer;
@@ -11,31 +10,36 @@ use App\Models\Order;
 use App\Models\Plan;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Services\Auth\LoginService;
 use App\Services\AuthService;
+use App\Services\Plugin\HookManager;
 use App\Services\UserService;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class UserController extends Controller
 {
+    protected $loginService;
+
+    public function __construct(
+        LoginService $loginService
+    ) {
+        $this->loginService = $loginService;
+    }
+
     public function getActiveSession(Request $request)
     {
-        $user = User::find($request->user['id']);
-        if (!$user) {
-            return $this->fail([400, __('The user does not exist')]);
-        }
+        $user = $request->user();
         $authService = new AuthService($user);
         return $this->success($authService->getSessions());
     }
 
     public function removeActiveSession(Request $request)
     {
-        $user = User::find($request->user['id']);
-        if (!$user) {
-            return $this->fail([400, __('The user does not exist')]);
-        }
+        $user = $request->user();
         $authService = new AuthService($user);
         return $this->success($authService->removeSession($request->input('session_id')));
     }
@@ -43,9 +47,9 @@ class UserController extends Controller
     public function checkLogin(Request $request)
     {
         $data = [
-            'is_login' => $request->user['id'] ? true : false
+            'is_login' => $request->user()?->id ? true : false
         ];
-        if ($request->user['is_admin']) {
+        if ($request->user()?->is_admin) {
             $data['is_admin'] = true;
         }
         return $this->success($data);
@@ -53,15 +57,14 @@ class UserController extends Controller
 
     public function changePassword(UserChangePassword $request)
     {
-        $user = User::find($request->user['id']);
-        if (!$user) {
-            return $this->fail([400, __('The user does not exist')]);
-        }
-        if (!Helper::multiPasswordVerify(
-            $user->password_algo,
-            $user->password_salt,
-            $request->input('old_password'),
-            $user->password)
+        $user = $request->user();
+        if (
+            !Helper::multiPasswordVerify(
+                $user->password_algo,
+                $user->password_salt,
+                $request->input('old_password'),
+                $user->password
+            )
         ) {
             return $this->fail([400, __('The old password is wrong')]);
         }
@@ -71,12 +74,20 @@ class UserController extends Controller
         if (!$user->save()) {
             return $this->fail([400, __('Save failed')]);
         }
+        
+        $currentToken = $user->currentAccessToken();
+        if ($currentToken) {
+            $user->tokens()->where('id', '!=', $currentToken->id)->delete();
+        } else {
+            $user->tokens()->delete();
+        }
+        
         return $this->success(true);
     }
 
     public function info(Request $request)
     {
-        $user = User::where('id', $request->user['id'])
+        $user = User::where('id', $request->user()->id)
             ->select([
                 'email',
                 'transfer_enable',
@@ -106,12 +117,12 @@ class UserController extends Controller
     {
         $stat = [
             Order::where('status', 0)
-                ->where('user_id', $request->user['id'])
+                ->where('user_id', $request->user()->id)
                 ->count(),
             Ticket::where('status', 0)
-                ->where('user_id', $request->user['id'])
+                ->where('user_id', $request->user()->id)
                 ->count(),
-            User::where('invite_user_id', $request->user['id'])
+            User::where('invite_user_id', $request->user()->id)
                 ->count()
         ];
         return $this->success($stat);
@@ -119,7 +130,7 @@ class UserController extends Controller
 
     public function getSubscribe(Request $request)
     {
-        $user = User::where('id', $request->user['id'])
+        $user = User::where('id', $request->user()->id)
             ->select([
                 'plan_id',
                 'token',
@@ -128,7 +139,10 @@ class UserController extends Controller
                 'd',
                 'transfer_enable',
                 'email',
-                'uuid'
+                'uuid',
+                'device_limit',
+                'speed_limit',
+                'next_reset_at'
             ])
             ->first();
         if (!$user) {
@@ -140,24 +154,22 @@ class UserController extends Controller
                 return $this->fail([400, __('Subscription plan does not exist')]);
             }
         }
-        $user['subscribe_url'] = Helper::getSubscribeUrl("/api/v1/client/subscribe?token={$user['token']}");
+        $user['subscribe_url'] = Helper::getSubscribeUrl($user['token']);
         $userService = new UserService();
         $user['reset_day'] = $userService->getResetDay($user);
+        $user = HookManager::filter('user.subscribe.response', $user);
         return $this->success($user);
     }
 
     public function resetSecurity(Request $request)
     {
-        $user = User::find($request->user['id']);
-        if (!$user) {
-            return $this->fail([400, __('The user does not exist')]);
-        }
+        $user = $request->user();
         $user->uuid = Helper::guid(true);
         $user->token = Helper::guid();
         if (!$user->save()) {
             return $this->fail([400, __('Reset failed')]);
         }
-        return $this->success(Helper::getSubscribeUrl('/api/v1/client/subscribe?token=' . $user->token));
+        return $this->success(Helper::getSubscribeUrl($user->token));
     }
 
     public function update(UserUpdate $request)
@@ -167,10 +179,7 @@ class UserController extends Controller
             'remind_traffic'
         ]);
 
-        $user = User::find($request->user['id']);
-        if (!$user) {
-            return $this->fail([400, __('The user does not exist')]);
-        }
+        $user = $request->user();
         try {
             $user->update($updateData);
         } catch (\Exception $e) {
@@ -182,37 +191,33 @@ class UserController extends Controller
 
     public function transfer(UserTransfer $request)
     {
-        $user = User::find($request->user['id']);
-        if (!$user) {
-            return $this->fail([400, __('The user does not exist')]);
-        }
-        if ($request->input('transfer_amount') > $user->commission_balance) {
-            return $this->fail([400, __('Insufficient commission balance')]);
-        }
-        $user->commission_balance = $user->commission_balance - $request->input('transfer_amount');
-        $user->balance = $user->balance + $request->input('transfer_amount');
-        if (!$user->save()) {
-            return $this->fail([400, __('Transfer failed')]);
+        $amount = $request->input('transfer_amount');
+        try {
+            DB::transaction(function () use ($request, $amount) {
+                $user = User::lockForUpdate()->find($request->user()->id);
+                if (!$user) {
+                    throw new \Exception(__('The user does not exist'));
+                }
+                if ($amount > $user->commission_balance) {
+                    throw new \Exception(__('Insufficient commission balance'));
+                }
+                $user->commission_balance -= $amount;
+                $user->balance += $amount;
+                if (!$user->save()) {
+                    throw new \Exception(__('Transfer failed'));
+                }
+            });
+        } catch (\Exception $e) {
+            return $this->fail([400, $e->getMessage()]);
         }
         return $this->success(true);
     }
 
     public function getQuickLoginUrl(Request $request)
     {
-        $user = User::find($request->user['id']);
-        if (!$user) {
-            return $this->fail([400, __('The user does not exist')]);
-        }
+        $user = $request->user();
 
-        $code = Helper::guid();
-        $key = CacheKey::get('TEMP_TOKEN', $code);
-        Cache::put($key, $user->id, 60);
-        $redirect = '/#/login?verify=' . $code . '&redirect=' . ($request->input('redirect') ? $request->input('redirect') : 'dashboard');
-        if (admin_setting('app_url')) {
-            $url = admin_setting('app_url') . $redirect;
-        } else {
-            $url = url($redirect);
-        }
+        $url = $this->loginService->generateQuickLoginUrl($user, $request->input('redirect'));
         return $this->success($url);
     }
 }

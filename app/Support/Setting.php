@@ -2,143 +2,139 @@
 
 namespace App\Support;
 
-use Illuminate\Database\QueryException;
 use App\Models\Setting as SettingModel;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Fluent;
+use Illuminate\Contracts\Cache\Repository;
 
-class Setting extends Fluent
+class Setting
 {
+    const CACHE_KEY = 'admin_settings';
+
+    private Repository $cache;
+    private ?array $loadedSettings = null; // 请求内缓存
+
     public function __construct()
     {
-        $this->attributes = self::fromDatabase();
-    }
-    /**
-     * 获取配置，并转化为数组.
-     *
-     * @param  string  $key
-     * @param  mixed  $default
-     * @return array
-     */
-    public function getArray($key, $default = [])
-    {
-        $value = $this->get($key, $default);
-
-        if (!$value) {
-            return [];
-        }
-
-        return is_array($value) ? $value : (json_decode($value, true) ?: []);
+        $this->cache = Cache::store('redis');
     }
 
     /**
      * 获取配置.
-     *
-     * @param  string  $key
-     * @param  mixed  $default
-     * @return mixed
      */
-    public function get($key, $default = null)
+    public function get(string $key, mixed $default = null): mixed
     {
-        return Arr::get($this->attributes, $key, $default);
+        $this->load();
+        return Arr::get($this->loadedSettings, strtolower($key), $default);
     }
 
     /**
      * 设置配置信息.
-     *
-     * @param  array  $data
-     * @return $this
      */
-    public function set($key, $value = null)
+    public function set(string $key, mixed $value = null): bool
     {
-        $data = is_array($key) ? $key : [$key => $value];
-
-        foreach ($data as $key => $value) {
-            Arr::set($this->attributes, $key, $value);
-        }
-
-        return $this;
-    }
-
-    /**
-     * 追加数据.
-     *
-     * @param  mixed  $key
-     * @param  mixed  $value
-     * @param  mixed  $k
-     * @return $this
-     */
-    public function add($key, $value, $k = null)
-    {
-        $results = $this->getArray($key);
-
-        if ($k !== null) {
-            $results[] = $value;
-        } else {
-            $results[$k] = $value;
-        }
-
-        return $this->set($key, $results);
-    }
-
-    /**
-     * 批量追加数据.
-     *
-     * @param  string  $key
-     * @param  array  $value
-     * @return $this
-     */
-    public function addMany($key, array $value)
-    {
-        $results = $this->getArray($key);
-
-        return $this->set($key, array_merge($results, $value));
+        SettingModel::createOrUpdate(strtolower($key), $value);
+        $this->flush();
+        return true;
     }
 
     /**
      * 保存配置到数据库.
-     *
-     * @param  array  $data
-     * @return $this
      */
-    public function save(array $data = [])
+    public function save(array $settings): bool
     {
-        if ($data) {
-            $this->set($data);
+        foreach ($settings as $key => $value) {
+            SettingModel::createOrUpdate(strtolower($key), $value);
         }
-
-        foreach ($this->attributes as $key => $value) {
-            if (is_array($value)) {
-                $value = json_encode($value);
-            }
-
-            $model = SettingModel::query()
-                ->where('name', $key)
-                ->first() ?: new SettingModel();
-
-            $model->fill([
-                'name' => $key,
-                'value' => (string) $value,
-            ])->save();
-        }
-        Cache::forget('admin_settings');
-
-        return $this;
+        $this->flush();
+        return true;
     }
 
     /**
-     * @return static
+     * 删除配置信息
      */
-    public static function fromDatabase()
+    public function remove(string $key): bool
     {
-        $values = [];
-        try {
-            $values = Cache::remember('admin_settings', env('ADMIN_SETTING_CACHE', 0), function () {
-                return SettingModel::pluck('value', 'name')->toArray();
-            });
-        } catch (QueryException $e) {
+        SettingModel::where('name', $key)->delete();
+        $this->flush();
+        return true;
+    }
+
+    /**
+     * 更新单个设置项
+     */
+    public function update(string $key, $value): bool
+    {
+        return $this->set($key, $value);
+    }
+    
+    /**
+     * 批量获取配置项
+     */
+    public function getBatch(array $keys): array
+    {
+        $this->load();
+        $result = [];
+        
+        foreach ($keys as $index => $item) {
+            $isNumericIndex = is_numeric($index);
+            $key = strtolower($isNumericIndex ? $item : $index);
+            $default = $isNumericIndex ? config('v2board.' . $item) : (config('v2board.' . $key) ?? $item);
+            
+            $result[$item] = Arr::get($this->loadedSettings, $key, $default);
         }
-        return $values;
+        
+        return $result;
+    }
+    
+    /**
+     * 将所有设置转换为数组
+     */
+    public function toArray(): array
+    {
+        $this->load();
+        return $this->loadedSettings;
+    }
+
+    /**
+     * 加载配置到请求内缓存
+     */
+    private function load(): void
+    {
+        if ($this->loadedSettings !== null) {
+            return;
+        }
+
+        try {
+            $settings = $this->cache->rememberForever(self::CACHE_KEY, function (): array {
+                return array_change_key_case(
+                    SettingModel::pluck('value', 'name')->toArray(),
+                    CASE_LOWER
+                );
+            });
+            
+            // 处理JSON格式的值
+            foreach ($settings as $key => $value) {
+                if (is_string($value)) {
+                    $decoded = json_decode($value, true);
+                    if (json_last_error() === JSON_ERROR_NONE) {
+                        $settings[$key] = $decoded;
+                    }
+                }
+            }
+            
+            $this->loadedSettings = $settings;
+        } catch (\Throwable) {
+            $this->loadedSettings = [];
+        }
+    }
+
+    /**
+     * 清空缓存
+     */
+    private function flush(): void
+    {
+        $this->cache->forget(self::CACHE_KEY);
+        $this->loadedSettings = null;
     }
 }

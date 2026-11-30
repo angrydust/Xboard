@@ -2,17 +2,16 @@
 
 namespace App\Protocols;
 
-class Shadowsocks
-{
-    public $flag = 'shadowsocks';
-    private $servers;
-    private $user;
+use App\Support\AbstractProtocol;
+use App\Models\Server;
 
-    public function __construct($user, $servers)
-    {
-        $this->user = $user;
-        $this->servers = $servers;
-    }
+class Shadowsocks extends AbstractProtocol
+{
+    public $flags = ['shadowsocks'];
+
+    public $allowedProtocols = [
+        Server::TYPE_SHADOWSOCKS,
+    ];
 
     public function handle()
     {
@@ -29,8 +28,9 @@ class Shadowsocks
         $bytesRemaining = $user['transfer_enable'] - $bytesUsed;
 
         foreach ($servers as $item) {
-            if ($item['type'] === 'shadowsocks'
-                && in_array($item['cipher'], ['aes-128-gcm', 'aes-256-gcm', 'aes-192-gcm', 'chacha20-ietf-poly1305'])
+            if (
+                $item['type'] === 'shadowsocks'
+                && in_array(data_get($item, 'protocol_settings.cipher'), ['aes-128-gcm', 'aes-256-gcm', 'aes-192-gcm', 'chacha20-ietf-poly1305'])
             ) {
                 array_push($configs, self::SIP008($item, $user));
             }
@@ -39,9 +39,10 @@ class Shadowsocks
         $subs['version'] = 1;
         $subs['bytes_used'] = $bytesUsed;
         $subs['bytes_remaining'] = $bytesRemaining;
-        $subs['servers'] = array_merge($subs['servers'] ? $subs['servers'] : [], $configs);
+        $subs['servers'] = array_merge($subs['servers'], $configs);
 
-        return json_encode($subs, JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT);
+        return response()->json($subs)
+            ->header('content-type', 'application/json');
     }
 
     public static function SIP008($server, $user)
@@ -51,8 +52,8 @@ class Shadowsocks
             "remarks" => $server['name'],
             "server" => $server['host'],
             "server_port" => $server['port'],
-            "password" => $user['uuid'],
-            "method" => $server['cipher']
+            "password" => $server['password'],
+            "method" => data_get($server, 'protocol_settings.cipher')
         ];
         return $config;
     }

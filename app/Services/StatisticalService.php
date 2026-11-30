@@ -3,10 +3,12 @@ namespace App\Services;
 
 use App\Models\CommissionLog;
 use App\Models\Order;
+use App\Models\Server;
 use App\Models\Stat;
 use App\Models\StatServer;
 use App\Models\StatUser;
 use App\Models\User;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
 
@@ -120,7 +122,7 @@ class StatisticalService
             $key = "{$rate}_{$uid}";
             $stats[$key] = $stats[$key] ?? [
                 'record_at' => $this->startAt,
-                'server_rate' => floatval($rate),
+                'server_rate' => number_format((float) $rate, 2, '.', ''),
                 'u' => 0,
                 'd' => 0,
                 'user_id' => intval($userId),
@@ -154,27 +156,40 @@ class StatisticalService
 
 
     /**
-     * 获取缓存中的服务器爆表
+     * Retrieve server statistics from Redis cache.
+     *
+     * @return array<int, array{server_id: int, server_type: string, u: float, d: float}>
      */
-    public function getStatServer()
+    public function getStatServer(): array
     {
+        /** @var array<string, array{server_id: int, server_type: string, u: float, d: float}> $stats */
         $stats = [];
         $statsServer = $this->redis->zrange($this->statServerKey, 0, -1, true);
+
         foreach ($statsServer as $member => $value) {
-            list($serverType, $serverId, $type) = explode('_', $member);
+            $parts = explode('_', $member);
+            if (count($parts) !== 3) {
+                continue; // Skip malformed members
+            }
+            [$serverType, $serverId, $type] = $parts;
+
+            if (!in_array($type, ['u', 'd'], true)) {
+                continue; // Skip invalid types
+            }
+
             $key = "{$serverType}_{$serverId}";
             if (!isset($stats[$key])) {
                 $stats[$key] = [
-                    'server_id' => intval($serverId),
+                    'server_id' => (int) $serverId,
                     'server_type' => $serverType,
-                    'u' => 0,
-                    'd' => 0,
+                    'u' => 0.0,
+                    'd' => 0.0,
                 ];
             }
-            $stats[$key][$type] += $value;
+            $stats[$key][$type] += (float) $value;
         }
-        return array_values($stats);
 
+        return array_values($stats);
     }
 
     /**
@@ -238,6 +253,64 @@ class StatisticalService
                 return $this->buildInviteRank($limit);
             }
         }
+    }
+
+    /**
+     * 获取指定日期范围内的节点流量排行
+     * @param mixed ...$times 可选值：'today', 'tomorrow', 'last_week'，或指定日期范围，格式：timestamp
+     * @return array
+     */
+
+    public static function getServerRank(...$times)
+    {
+        $startAt = 0;
+        $endAt = Carbon::tomorrow()->endOfDay()->timestamp;
+
+        if (count($times) == 1) {
+            switch ($times[0]) {
+                case 'today':
+                    $startAt = Carbon::today()->startOfDay()->timestamp;
+                    $endAt = Carbon::today()->endOfDay()->timestamp;
+                    break;
+                case 'yesterday':
+                    $startAt = Carbon::yesterday()->startOfDay()->timestamp;
+                    $endAt = Carbon::yesterday()->endOfDay()->timestamp;
+                    break;
+                case 'last_week':
+                    $startAt = Carbon::now()->subWeek()->startOfWeek()->timestamp;
+                    $endAt = Carbon::now()->endOfDay()->timestamp;
+                    break;
+            }
+        } else if (count($times) == 2) {
+            $startAt = $times[0];
+            $endAt = $times[1];
+        }
+
+        $statistics = Server::whereHas(
+            'stats',
+            function ($query) use ($startAt, $endAt) {
+                $query->where('record_at', '>=', $startAt)
+                    ->where('record_at', '<', $endAt)
+                    ->where('record_type', 'd');
+            }
+        )
+            ->withSum('stats as u', 'u') // 预加载 u 的总和
+            ->withSum('stats as d', 'd') // 预加载 d 的总和
+            ->get()
+            ->map(function ($item) {
+                return [
+                    'server_name' => optional($item->parent)->name ?? $item->name,
+                    'server_id' => $item->id,
+                    'server_type' => $item->type,
+                    'u' => (int) $item->u,
+                    'd' => (int) $item->d,
+                    'total' => (int) $item->u + (int) $item->d,
+                ];
+            })
+            ->sortByDesc('total')
+            ->values()
+            ->toArray();
+        return $statistics;
     }
 
     private function buildInviteRank($limit)

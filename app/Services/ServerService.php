@@ -2,202 +2,99 @@
 
 namespace App\Services;
 
-use App\Models\ServerHysteria;
-use App\Models\ServerLog;
+use App\Models\Server;
+use App\Models\ServerMachine;
 use App\Models\ServerRoute;
-use App\Models\ServerShadowsocks;
-use App\Models\ServerVless;
 use App\Models\User;
-use App\Models\ServerVmess;
-use App\Models\ServerTrojan;
+use App\Services\Plugin\HookManager;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Collection;
 
 class ServerService
 {
-    // 获取可用的 VLESS 服务器列表
-    public static function getAvailableVless(User $user): array
-    {
-        $servers = [];
-        $model = ServerVless::orderBy('sort', 'ASC');
-        $server = $model->get();
-        foreach ($server as $key => $v) {
-            if (!$v['show']) continue;
-            $serverData = $v->toArray();
 
-            $serverData['type'] = 'vless';
-            if (!in_array($user->group_id, $serverData['group_id'])) continue;
-            if (strpos($serverData['port'], '-') !== false) {
-                $serverData['port'] = Helper::randomPort($serverData['port']);
-            }
-            if ($serverData['parent_id']) {
-                $serverData['last_check_at'] = Cache::get(CacheKey::get('SERVER_VLESS_LAST_CHECK_AT', $serverData['parent_id']));
+    /**
+     * 获取所有服务器列表
+     * @return Collection
+     */
+    public static function getAllServers(): Collection
+    {
+        $query = Server::orderBy('sort', 'ASC');
+
+        return $query->get()->append([
+            'last_check_at',
+            'last_push_at',
+            'online',
+            'is_online',
+            'available_status',
+            'cache_key',
+            'load_status',
+            'metrics',
+            'online_conn'
+        ]);
+    }
+
+    /**
+     * 获取机器下所有已启用节点
+     */
+    public static function getMachineNodes(ServerMachine $machine): Collection
+    {
+        return Server::where('machine_id', $machine->id)
+            ->where('enabled', true)
+            ->orderBy('sort', 'ASC')
+            ->get();
+    }
+
+    /**
+     * 获取指定用户可用的服务器列表
+     * @param User $user
+     * @return array
+     */
+    public static function getAvailableServers(User $user): array
+    {
+        $servers = Server::whereJsonContains('group_ids', (string) $user->group_id)
+            ->where('show', true)
+            ->where(function ($query) {
+                $query->whereNull('transfer_enable')
+                    ->orWhere('transfer_enable', 0)
+                    ->orWhereRaw('u + d < transfer_enable');
+            })
+            ->orderBy('sort', 'ASC')
+            ->get()
+            ->append(['last_check_at', 'last_push_at', 'online', 'is_online', 'available_status', 'cache_key', 'server_key']);
+
+        $servers = collect($servers)->map(function ($server) use ($user) {
+            // 判断动态端口
+            if (str_contains($server->port, '-')) {
+                $port = $server->port;
+                $server->port = (int) Helper::randomPort($port);
+                $server->ports = $port;
             } else {
-                $serverData['last_check_at'] = Cache::get(CacheKey::get('SERVER_VLESS_LAST_CHECK_AT', $serverData['id']));
+                $server->port = (int) $server->port;
             }
-            if (isset($serverData['tls_settings'])) {
-                if (isset($serverData['tls_settings']['private_key'])) {
-                    unset($serverData['tls_settings']['private_key']);
-                }
-            }
-
-            $servers[] = $serverData;
-        }
-
-        return $servers;
-    }
-
-    // 获取可用的 VMESS 服务器列表
-    public static function getAvailableVmess(User $user): array
-    {
-        $servers = [];
-        $model = ServerVmess::orderBy('sort', 'ASC');
-        $vmess = $model->get();
-        foreach ($vmess as $key => $v) {
-            if (!$v['show']) continue;
-            $vmess[$key]['type'] = 'vmess';
-            if (!in_array($user->group_id, $vmess[$key]['group_id'])) continue;
-            if (strpos($vmess[$key]['port'], '-') !== false) {
-                $vmess[$key]['port'] = Helper::randomPort($vmess[$key]['port']);
-            }
-            if ($vmess[$key]['parent_id']) {
-                $vmess[$key]['last_check_at'] = Cache::get(CacheKey::get('SERVER_VMESS_LAST_CHECK_AT', $vmess[$key]['parent_id']));
-            } else {
-                $vmess[$key]['last_check_at'] = Cache::get(CacheKey::get('SERVER_VMESS_LAST_CHECK_AT', $vmess[$key]['id']));
-            }
-            $servers[] = $vmess[$key]->toArray();
-        }
-
-        return $servers;
-    }
-
-    // 获取可用的 TROJAN 服务器列表
-    public static function getAvailableTrojan(User $user): array
-    {
-        $servers = [];
-        $model = ServerTrojan::orderBy('sort', 'ASC');
-        $trojan = $model->get();
-        foreach ($trojan as $key => $v) {
-            if (!$v['show']) continue;
-            $trojan[$key]['type'] = 'trojan';
-            if (!in_array($user->group_id, $trojan[$key]['group_id'])) continue;
-            if (strpos($trojan[$key]['port'], '-') !== false) {
-                $trojan[$key]['port'] = Helper::randomPort($trojan[$key]['port']);
-            }
-            if ($trojan[$key]['parent_id']) {
-                $trojan[$key]['last_check_at'] = Cache::get(CacheKey::get('SERVER_TROJAN_LAST_CHECK_AT', $trojan[$key]['parent_id']));
-            } else {
-                $trojan[$key]['last_check_at'] = Cache::get(CacheKey::get('SERVER_TROJAN_LAST_CHECK_AT', $trojan[$key]['id']));
-            }
-            $servers[] = $trojan[$key]->toArray();
-        }
-        return $servers;
-    }
-
-    // 获取可用的 HYSTERIA 服务器列表
-    public static function getAvailableHysteria(User $user)
-    {
-        $availableServers = [];
-        $model = ServerHysteria::orderBy('sort', 'ASC');
-        $servers = $model->get()->keyBy('id');
-        foreach ($servers as $key => $v) {
-            if (!$v['show']) continue;
-            $servers[$key]['type'] = 'hysteria';
-            $servers[$key]['last_check_at'] = Cache::get(CacheKey::get('SERVER_HYSTERIA_LAST_CHECK_AT', $v['id']));
-            if (!in_array($user->group_id, $v['group_id'])) continue;
-            if (strpos($v['port'], '-') !== false) {
-                $servers[$key]['ports'] = $v['port'];
-                $servers[$key]['port'] = Helper::randomPort($v['port']);
-            }
-            if (isset($servers[$v['parent_id']])) {
-                $servers[$key]['last_check_at'] = Cache::get(CacheKey::get('SERVER_HYSTERIA_LAST_CHECK_AT', $v['parent_id']));
-                $servers[$key]['created_at'] = $servers[$v['parent_id']]['created_at'];
-            }
-            $servers[$key]['server_key'] = Helper::getServerKey($servers[$key]['created_at'], 16);
-            $availableServers[] = $servers[$key]->toArray();
-        }
-        return $availableServers;
-    }
-
-    // 获取可用的 SHADOWSOCKS 服务器列表
-    public static function getAvailableShadowsocks(User $user)
-    {
-        $servers = [];
-        $model = ServerShadowsocks::orderBy('sort', 'ASC');
-        $shadowsocks = $model->get()->keyBy('id');
-        foreach ($shadowsocks as $key => $v) {
-            if (!$v['show']) continue;
-            $shadowsocks[$key]['type'] = 'shadowsocks';
-            $shadowsocks[$key]['last_check_at'] = Cache::get(CacheKey::get('SERVER_SHADOWSOCKS_LAST_CHECK_AT', $v['id']));
-            if (!in_array($user->group_id, $v['group_id'])) continue;
-            if (strpos($v['port'], '-') !== false) {
-                $shadowsocks[$key]['port'] = Helper::randomPort($v['port']);
-            }
-            if (isset($shadowsocks[$v['parent_id']])) {
-                $shadowsocks[$key]['last_check_at'] = Cache::get(CacheKey::get('SERVER_SHADOWSOCKS_LAST_CHECK_AT', $v['parent_id']));
-                $shadowsocks[$key]['created_at'] = $shadowsocks[$v['parent_id']]['created_at'];
-            }
-            // 处理ss2022密码
-            $cipherConfiguration = [
-                '2022-blake3-aes-128-gcm' => [
-                    'serverKeySize' => 16,
-                    'userKeySize' => 16,
-                ],
-                '2022-blake3-aes-256-gcm' => [
-                    'serverKeySize' => 32,
-                    'userKeySize' => 32,
-                ],
-                '2022-blake3-chacha20-poly1305' => [
-                    'serverKeySize' => 32,
-                    'userKeySize' => 32,
-                ]
-            ];
-            $shadowsocks[$key]['password'] = $user['uuid'];
-            if (array_key_exists($cipher = $v['cipher'], $cipherConfiguration)) {
-                $config = $cipherConfiguration[$cipher];
-                $serverKey = Helper::getServerKey($v['created_at'], $config['serverKeySize']);
-                $userKey = Helper::uuidToBase64($user['uuid'], $config['userKeySize']);
-                $shadowsocks[$key]['password'] = "{$serverKey}:{$userKey}";
-            }
-            if ($v['obfs'] === 'http') {
-                $shadowsocks[$key]['obfs'] = 'http';
-                $shadowsocks[$key]['obfs-host'] = $v['obfs_settings']['host'];
-                $shadowsocks[$key]['obfs-path'] = $v['obfs_settings']['path'];
-            }
-            $servers[] = $shadowsocks[$key]->toArray();
-        }
-        return $servers;
-    }
-
-    // 获取可用的服务器列表
-    public static function getAvailableServers(User $user)
-    {
-        $servers = Cache::remember('serversAvailable_'. $user->id, 5, function() use($user){
-            return array_merge(
-                self::getAvailableShadowsocks($user),
-                self::getAvailableVmess($user),
-                self::getAvailableTrojan($user),
-                self::getAvailableHysteria($user),
-                self::getAvailableVless($user)
-            );
-        });
-        $tmp = array_column($servers, 'sort');
-        array_multisort($tmp, SORT_ASC, $servers);
-        return array_map(function ($server) {
-            $server['port'] = (int)$server['port'];
-            $server['is_online'] = (time() - 300 > $server['last_check_at']) ? 0 : 1;
-            $server['cache_key'] = "{$server['type']}-{$server['id']}-{$server['updated_at']}-{$server['is_online']}";
+            $server->password = $server->generateServerPassword($user);
+            $server->rate = $server->getCurrentRate();
             return $server;
-        }, $servers);
+        })->toArray();
+
+        return $servers;
     }
 
-    // 获取可用的用户列表
-    public static function getAvailableUsers($groupId): Collection
+    /**
+     * 根据权限组获取可用的用户列表
+     * @param array $groupIds
+     * @return Collection
+     */
+    public static function getAvailableUsers(Server $node)
     {
-        return \DB::table('v2_user')
-            ->whereIn('group_id', $groupId)
+        $groupIds = $node->group_ids ?? [];
+        if (empty($groupIds)) {
+            return collect();
+        }
+        $users = User::toBase()
+            ->whereIn('group_id', $groupIds)
             ->whereRaw('u + d < transfer_enable')
             ->where(function ($query) {
                 $query->where('expired_at', '>=', time())
@@ -207,209 +104,315 @@ class ServerService
             ->select([
                 'id',
                 'uuid',
-                'speed_limit'
+                'speed_limit',
+                'device_limit'
             ])
             ->get();
-    }
-
-    // 记录流量日志
-    public static function log(int $userId, int $serverId, int $u, int $d, float $rate, string $method)
-    {
-        if (($u + $d) < 10240) return true;
-        $timestamp = strtotime(date('Y-m-d'));
-        $serverLog = ServerLog::where('log_at', '>=', $timestamp)
-            ->where('log_at', '<', $timestamp + 3600)
-            ->where('server_id', $serverId)
-            ->where('user_id', $userId)
-            ->where('rate', $rate)
-            ->where('method', $method)
-            ->first();
-        if ($serverLog) {
-            try {
-                $serverLog->increment('u', $u);
-                $serverLog->increment('d', $d);
-                return true;
-            } catch (\Exception $e) {
-                return false;
-            }
-        } else {
-            $serverLog = new ServerLog();
-            $serverLog->user_id = $userId;
-            $serverLog->server_id = $serverId;
-            $serverLog->u = $u;
-            $serverLog->d = $d;
-            $serverLog->rate = $rate;
-            $serverLog->log_at = $timestamp;
-            $serverLog->method = $method;
-            return $serverLog->save();
-        }
-    }
-
-    // 获取所有 SHADOWSOCKS 服务器列表
-    public static function getAllShadowsocks()
-    {
-        $servers = ServerShadowsocks::orderBy('sort', 'ASC')
-            ->get()
-            ->toArray();
-        foreach ($servers as $k => $v) {
-            $servers[$k]['type'] = 'shadowsocks';
-        }
-        return $servers;
-    }
-
-    // 获取所有 VMESS 服务器列表
-    public static function getAllVMess()
-    {
-        $servers = ServerVmess::orderBy('sort', 'ASC')
-            ->get()
-            ->toArray();
-        foreach ($servers as $k => $v) {
-            $servers[$k]['type'] = 'vmess';
-        }
-        return $servers;
-    }
-
-    // 获取所有 VLESS 服务器列表
-    public static function getAllVLess()
-    {
-        $servers = ServerVless::orderBy('sort', 'ASC')
-            ->get()
-            ->toArray();
-        foreach ($servers as $k => $v) {
-            $servers[$k]['type'] = 'vless';
-        }
-        return $servers;
-    }
-
-    // 获取所有 TROJAN 服务器列表
-    public static function getAllTrojan()
-    {
-        $servers = ServerTrojan::orderBy('sort', 'ASC')
-            ->get()
-            ->toArray();
-        foreach ($servers as $k => $v) {
-            $servers[$k]['type'] = 'trojan';
-        }
-        return $servers;
-    }
-
-    // 获取所有 HYSTERIA 服务器列表
-    public static function getAllHysteria()
-    {
-        $servers = ServerHysteria::orderBy('sort', 'ASC')
-            ->get()
-            ->toArray();
-        foreach ($servers as $k => $v) {
-            $servers[$k]['type'] = 'hysteria';
-        }
-        return $servers;
-    }
-
-    // 合并数据
-    private static function mergeData(&$servers)
-    {
-        foreach ($servers as $k => $v) {
-            $serverType = strtoupper($v['type']);
-
-            $servers[$k]['online'] = Cache::get(CacheKey::get("SERVER_{$serverType}_ONLINE_USER", $v['parent_id'] ?? $v['id'])) ?? 0;
-            // 如果是子节点，先尝试从缓存中获取
-            if($pid = $v['parent_id']){
-                $cacheKey = CacheKey::get('MULTI_SERVER_' . $serverType . '_ONLINE_USER', $pid);
-                $onlineUsers = Cache::get($cacheKey) ?? [];
-                $onlineUserSum = collect($onlineUsers)->whereIn('ip', $v['ips'])->sum('online_user');
-                $online = ($onlineUserSum > 0 ? $onlineUserSum . "|" : "") . $servers[$k]['online'];
-                $servers[$k]['online'] = $online;
-            }
-            $servers[$k]['last_check_at'] = Cache::get(CacheKey::get("SERVER_{$serverType}_LAST_CHECK_AT", $v['parent_id'] ?? $v['id']));
-            $servers[$k]['last_push_at'] = Cache::get(CacheKey::get("SERVER_{$serverType}_LAST_PUSH_AT", $v['parent_id'] ?? $v['id']));
-            if ((time() - 300) >= $servers[$k]['last_check_at']) {
-                $servers[$k]['available_status'] = 0;
-            } else if ((time() - 300) >= $servers[$k]['last_push_at']) {
-                $servers[$k]['available_status'] = 1;
-            } else {
-                $servers[$k]['available_status'] = 2;
-            }
-        }
-    }
-
-    // 获取所有服务器列表
-    public static function getAllServers()
-    {
-        $servers = array_merge(
-            self::getAllShadowsocks(),
-            self::getAllVMess(),
-            self::getAllTrojan(),
-            self::getAllHysteria(),
-            self::getAllVLess()
-        );
-        self::mergeData($servers);
-        $tmp = array_column($servers, 'sort');
-        array_multisort($tmp, SORT_ASC, $servers);
-        return $servers;
+        return HookManager::filter('server.users.get', $users, $node);
     }
 
     // 获取路由规则
     public static function getRoutes(array $routeIds)
     {
         $routes = ServerRoute::select(['id', 'match', 'action', 'action_value'])->whereIn('id', $routeIds)->get();
-        // TODO: remove on 1.8.0
-        foreach ($routes as $k => $route) {
-            $array = json_decode($route->match, true);
-            if (is_array($array)) $routes[$k]['match'] = $array;
-        }
-        // TODO: remove on 1.8.0
         return $routes;
     }
 
-    // 获取服务器
-    public static function getServer($serverId, $serverType)
+    /**
+     * 处理节点流量数据汇报
+     */
+    public static function processTraffic(Server $node, array $traffic): void
     {
-        switch ($serverType) {
-            case 'vmess':
-                return ServerVmess::find($serverId);
-            case 'shadowsocks':
-                return ServerShadowsocks::find($serverId);
-            case 'trojan':
-                return ServerTrojan::find($serverId);
-            case 'hysteria':
-                return ServerHysteria::find($serverId);
-            case 'vless':
-                return ServerVless::find($serverId);
-            default:
-                return false;
+        $data = array_filter($traffic, fn($item) =>
+            is_array($item) && count($item) === 2
+            && is_numeric($item[0]) && is_numeric($item[1])
+        );
+
+        if (empty($data)) {
+            return;
+        }
+
+        $nodeType = strtoupper($node->type);
+        $nodeId = $node->id;
+
+        Cache::put(CacheKey::get("SERVER_{$nodeType}_ONLINE_USER", $nodeId), count($data), 3600);
+        Cache::put(CacheKey::get("SERVER_{$nodeType}_LAST_PUSH_AT", $nodeId), time(), 3600);
+
+        (new UserService())->trafficFetch($node, $node->type, $data);
+    }
+
+    /**
+     * 处理节点在线设备汇报
+     */
+    public static function processAlive(int $nodeId, array $alive): void
+    {
+        $service = app(DeviceStateService::class);
+        foreach ($alive as $uid => $ips) {
+            $service->setDevices((int) $uid, $nodeId, (array) $ips);
         }
     }
 
-    // 根据节点IP和父级别节点ID查询子节点
-    public static function getChildServer($serverId, $serverType, $nodeIp){
-        switch ($serverType) {
-            case 'vmess':
-                return ServerVmess::query()
-                        ->where("parent_id", $serverId)
-                        ->where('ips',"like", "%\"$nodeIp\"%")
-                        ->first();
-            case 'shadowsocks':
-                return ServerShadowsocks::query()
-                        ->where("parent_id", $serverId)
-                        ->where('ips',"like", "%\"$nodeIp\"%")
-                        ->first();
-            case 'trojan':
-                return ServerTrojan::query()
-                        ->where("parent_id", $serverId)
-                        ->where('ips',"like", "%\"$nodeIp\"%")
-                        ->first();
-            case 'hysteria':
-                return ServerHysteria::query()
-                        ->where("parent_id", $serverId)
-                        ->where('ips',"like", "%\"$nodeIp\"%")
-                        ->first();
-            case 'vless':
-                return ServerVless::query()
-                        ->where("parent_id", $serverId)
-                        ->where('ips',"like", "%\"$nodeIp\"%")
-                        ->first();
-            default:
-                return null;
+    /**
+     * 处理节点连接数汇报
+     */
+    public static function processOnline(Server $node, array $online): void
+    {
+        $cacheTime = max(300, (int) admin_setting('server_push_interval', 60) * 3);
+        $nodeType = $node->type;
+        $nodeId = $node->id;
+
+        foreach ($online as $uid => $conn) {
+            $cacheKey = CacheKey::get("USER_ONLINE_CONN_{$nodeType}_{$nodeId}", $uid);
+            Cache::put($cacheKey, (int) $conn, $cacheTime);
         }
+    }
+
+    /**
+     * 处理节点负载状态汇报
+     */
+    public static function processStatus(Server $node, array $status): void
+    {
+        $nodeType = strtoupper($node->type);
+        $nodeId = $node->id;
+
+        $statusData = [
+            'cpu' => (float) ($status['cpu'] ?? 0),
+            'mem' => [
+                'total' => (int) ($status['mem']['total'] ?? 0),
+                'used' => (int) ($status['mem']['used'] ?? 0),
+            ],
+            'swap' => [
+                'total' => (int) ($status['swap']['total'] ?? 0),
+                'used' => (int) ($status['swap']['used'] ?? 0),
+            ],
+            'disk' => [
+                'total' => (int) ($status['disk']['total'] ?? 0),
+                'used' => (int) ($status['disk']['used'] ?? 0),
+            ],
+            'updated_at' => now()->timestamp,
+            'kernel_status' => $status['kernel_status'] ?? null,
+        ];
+
+        $cacheTime = max(300, (int) admin_setting('server_push_interval', 60) * 3);
+        cache([
+            CacheKey::get("SERVER_{$nodeType}_LOAD_STATUS", $nodeId) => $statusData,
+            CacheKey::get("SERVER_{$nodeType}_LAST_LOAD_AT", $nodeId) => now()->timestamp,
+        ], $cacheTime);
+    }
+
+    /**
+     * 标记节点心跳
+     */
+    public static function touchNode(Server $node): void
+    {
+        Cache::put(
+            CacheKey::get('SERVER_' . strtoupper($node->type) . '_LAST_CHECK_AT', $node->id),
+            time(),
+            3600
+        );
+    }
+
+    /**
+     * Update node metrics and load status
+     */
+    public static function updateMetrics(Server $node, array $metrics): void
+    {
+        $nodeType = strtoupper($node->type);
+        $nodeId = $node->id;
+        $cacheTime = max(300, (int) admin_setting('server_push_interval', 60) * 3);
+
+        $metricsData = [
+            'uptime' => (int) ($metrics['uptime'] ?? 0),
+            'goroutines' => (int) ($metrics['goroutines'] ?? 0),
+            'active_connections' => (int) ($metrics['active_connections'] ?? 0),
+            'total_connections' => (int) ($metrics['total_connections'] ?? 0),
+            'total_users' => (int) ($metrics['total_users'] ?? 0),
+            'active_users' => (int) ($metrics['active_users'] ?? 0),
+            'inbound_speed' => (int) ($metrics['inbound_speed'] ?? 0),
+            'outbound_speed' => (int) ($metrics['outbound_speed'] ?? 0),
+            'cpu_per_core' => $metrics['cpu_per_core'] ?? [],
+            'load' => $metrics['load'] ?? [],
+            'speed_limiter' => $metrics['speed_limiter'] ?? [],
+            'gc' => $metrics['gc'] ?? [],
+            'api' => $metrics['api'] ?? [],
+            'ws' => $metrics['ws'] ?? [],
+            'limits' => $metrics['limits'] ?? [],
+            'updated_at' => now()->timestamp,
+            'kernel_status' => (bool) ($metrics['kernel_status'] ?? false),
+        ];
+
+        Cache::put(
+            CacheKey::get('SERVER_' . $nodeType . '_METRICS', $nodeId),
+            $metricsData,
+            $cacheTime
+        );
+    }
+
+    public static function buildNodeConfig(Server $node): array
+    {
+        $nodeType = $node->type;
+        $protocolSettings = $node->protocol_settings;
+        $serverPort = $node->server_port;
+        $host = $node->host;
+
+        $baseConfig = [
+            'protocol' => $nodeType,
+            'listen_ip' => '0.0.0.0',
+            'server_port' => (int) $serverPort,
+            'network' => data_get($protocolSettings, 'network'),
+            'networkSettings' => data_get($protocolSettings, 'network_settings') ?: null,
+        ];
+
+        $response = match ($nodeType) {
+            'shadowsocks' => [
+                ...$baseConfig,
+                'cipher' => $protocolSettings['cipher'],
+                'plugin' => $protocolSettings['plugin'],
+                'plugin_opts' => $protocolSettings['plugin_opts'],
+                'server_key' => match ($protocolSettings['cipher']) {
+                        '2022-blake3-aes-128-gcm' => Helper::getServerKey($node->created_at, 16),
+                        '2022-blake3-aes-256-gcm' => Helper::getServerKey($node->created_at, 32),
+                        default => null,
+                    },
+            ],
+            'vmess' => [
+                ...$baseConfig,
+                'tls' => (int) $protocolSettings['tls'],
+                'tls_settings' => $protocolSettings['tls_settings'],
+                'multiplex' => data_get($protocolSettings, 'multiplex'),
+            ],
+            'trojan' => [
+                ...$baseConfig,
+                'host' => $host,
+                'server_name' => data_get($protocolSettings, 'tls_settings.server_name'),
+                'multiplex' => data_get($protocolSettings, 'multiplex'),
+                'tls' => (int) $protocolSettings['tls'],
+                'tls_settings' => match ((int) $protocolSettings['tls']) {
+                        2 => $protocolSettings['reality_settings'],
+                        default => $protocolSettings['tls_settings'],
+                    },
+            ],
+            'vless' => [
+                ...$baseConfig,
+                'tls' => (int) $protocolSettings['tls'],
+                'flow' => $protocolSettings['flow'],
+                'decryption' => match (data_get($protocolSettings, 'encryption.enabled')) {
+                    true => data_get($protocolSettings, 'encryption.decryption'),
+                    default => null,
+                },
+                'tls_settings' => match ((int) $protocolSettings['tls']) {
+                        2 => $protocolSettings['reality_settings'],
+                        default => $protocolSettings['tls_settings'],
+                    },
+                'multiplex' => data_get($protocolSettings, 'multiplex'),
+            ],
+            'hysteria' => [
+                ...$baseConfig,
+                'server_port' => (int) $serverPort,
+                'version' => (int) $protocolSettings['version'],
+                'host' => $host,
+                'server_name' => $protocolSettings['tls']['server_name'],
+                'tls_settings' => $protocolSettings['tls'],
+                'up_mbps' => (int) $protocolSettings['bandwidth']['up'],
+                'down_mbps' => (int) $protocolSettings['bandwidth']['down'],
+                ...match ((int) $protocolSettings['version']) {
+                        1 => ['obfs' => $protocolSettings['obfs']['password'] ?? null],
+                        2 => [
+                            'obfs' => $protocolSettings['obfs']['open'] ? $protocolSettings['obfs']['type'] : null,
+                            'obfs-password' => $protocolSettings['obfs']['password'] ?? null,
+                        ],
+                        default => [],
+                    },
+            ],
+            'tuic' => [
+                ...$baseConfig,
+                'version' => (int) $protocolSettings['version'],
+                'server_port' => (int) $serverPort,
+                'server_name' => $protocolSettings['tls']['server_name'],
+                'congestion_control' => $protocolSettings['congestion_control'],
+                'tls_settings' => $protocolSettings['tls'],
+                'auth_timeout' => '3s',
+                'zero_rtt_handshake' => false,
+                'heartbeat' => '3s',
+            ],
+            'anytls' => [
+                ...$baseConfig,
+                'server_port' => (int) $serverPort,
+                'server_name' => $protocolSettings['tls']['server_name'],
+                'tls_settings' => $protocolSettings['tls'],
+                'padding_scheme' => $protocolSettings['padding_scheme'],
+            ],
+            'socks' => [
+                ...$baseConfig,
+                'server_port' => (int) $serverPort,
+                'tls' => (int) data_get($protocolSettings, 'tls', 0),
+                'tls_settings' => data_get($protocolSettings, 'tls_settings'),
+            ],
+            'naive' => [
+                ...$baseConfig,
+                'server_port' => (int) $serverPort,
+                'tls' => (int) $protocolSettings['tls'],
+                'tls_settings' => $protocolSettings['tls_settings'],
+            ],
+            'http' => [
+                ...$baseConfig,
+                'server_port' => (int) $serverPort,
+                'tls' => (int) $protocolSettings['tls'],
+                'tls_settings' => $protocolSettings['tls_settings'],
+            ],
+            'mieru' => [
+                ...$baseConfig,
+                'server_port' => (int) $serverPort,
+                'transport' => data_get($protocolSettings, 'transport', 'TCP'),
+                'traffic_pattern' => $protocolSettings['traffic_pattern'],
+            ],
+            default => [],
+        };
+
+        if (!empty($node['route_ids'])) {
+            $response['routes'] = self::getRoutes($node['route_ids']);
+        }
+
+        if (!empty($node['custom_outbounds'])) {
+            $response['custom_outbounds'] = $node['custom_outbounds'];
+        }
+
+        if (!empty($node['custom_routes'])) {
+            $response['custom_routes'] = $node['custom_routes'];
+        }
+
+        if (!empty($node['cert_config'])) {
+            $certConfig = $node['cert_config'];
+            // Normalize: accept both "mode" and "cert_mode" from the database
+            if (isset($certConfig['mode']) && !isset($certConfig['cert_mode'])) {
+                $certConfig['cert_mode'] = $certConfig['mode'];
+                unset($certConfig['mode']);
+            }
+            if (data_get($certConfig, 'cert_mode') !== 'none') {
+                $response['cert_config'] = $certConfig;
+            }
+        }
+
+        return $response;
+    }
+
+    /**
+     * 根据协议类型和标识获取服务器
+     * @param int $serverId
+     * @param string $serverType
+     * @return Server|null
+     */
+    public static function getServer($serverId, ?string $serverType = null): Server | null
+    {
+        return Server::query()
+            ->when($serverType, function ($query) use ($serverType) {
+                $query->where('type', Server::normalizeType($serverType));
+            })
+            ->where(function ($query) use ($serverId) {
+                $query->where('code', $serverId)
+                    ->orWhere('id', $serverId);
+            })
+            ->orderByRaw('CASE WHEN code = ? THEN 0 ELSE 1 END', [$serverId])
+            ->first();
     }
 }

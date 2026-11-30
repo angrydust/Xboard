@@ -41,6 +41,9 @@ return [
             'database' => env('DB_DATABASE') ? base_path(env('DB_DATABASE')) : database_path('database.sqlite'),
             'prefix' => '',
             'foreign_key_constraints' => env('DB_FOREIGN_KEYS', true),
+            'busy_timeout' => env('DB_BUSY_TIMEOUT', 30000),
+            'journal_mode' => env('DB_JOURNAL_MODE', 'wal'),
+            'synchronous' => env('DB_SYNCHRONOUS', 'normal'),
         ],
 
         'mysql' => [
@@ -59,8 +62,14 @@ return [
             'strict' => true,
             'engine' => null,
             'options' => (extension_loaded('pdo_mysql') ? array_filter([
-                PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA')
-            ]) : []) + [ \PDO::ATTR_PERSISTENT => true ],
+                PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+                PDO::ATTR_PERSISTENT => false,
+            ]) : []),
+            'pool' => [
+                'min_connections' => 1,
+                'max_connections' => 10,
+                'idle_timeout' => 60,
+            ],
         ],
 
         'pgsql' => [

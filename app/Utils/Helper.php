@@ -2,8 +2,23 @@
 
 namespace App\Utils;
 
+use App\Services\Plugin\HookManager;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Validator;
+
 class Helper
 {
+    private const SUBSCRIPTION_TOKEN_PATTERN = '/\A[a-f0-9]{32}\z/i';
+
+    public static function validateSubscriptionToken(mixed $token): ?string
+    {
+        $validator = Validator::make(['token' => $token], [
+            'token' => ['bail', 'required', 'string', 'regex:' . self::SUBSCRIPTION_TOKEN_PATTERN],
+        ]);
+
+        return $validator->fails() ? null : $validator->validated()['token'];
+    }
+
     public static function uuidToBase64($uuid, $length)
     {
         return base64_encode(substr($uuid, 0, $length));
@@ -69,28 +84,55 @@ class Helper
         return $str;
     }
 
+    public static function wrapIPv6($addr) {
+        if (filter_var($addr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            return "[$addr]";
+        } else {
+            return $addr;
+        }
+    }
+
     public static function multiPasswordVerify($algo, $salt, $password, $hash)
     {
         switch($algo) {
             case 'md5': return md5($password) === $hash;
             case 'sha256': return hash('sha256', $password) === $hash;
             case 'md5salt': return md5($password . $salt) === $hash;
+            case 'sha256salt': return hash('sha256', $password . $salt) === $hash;
             default: return password_verify($password, $hash);
         }
     }
 
     public static function emailSuffixVerify($email, $suffixs)
     {
-        $suffix = preg_split('/@/', $email)[1];
-        if (!$suffix) return false;
-        if (!is_array($suffixs)) {
-            $suffixs = preg_split('/,/', $suffixs);
+        $suffix = substr(strrchr($email, '@') ?: '', 1);
+        if (!$suffix) {
+            return false;
         }
-        if (!in_array($suffix, $suffixs)) return false;
-        return true;
+
+        $normalizeDomain = static function (string $domain): string {
+            $domain = trim($domain);
+            $ascii = idn_to_ascii(
+                $domain,
+                IDNA_USE_STD3_RULES | IDNA_CHECK_BIDI | IDNA_CHECK_CONTEXTJ | IDNA_NONTRANSITIONAL_TO_ASCII,
+                INTL_IDNA_VARIANT_UTS46
+            );
+
+            return $ascii === false ? mb_strtolower($domain, 'UTF-8') : strtolower($ascii);
+        };
+
+        if (!is_array($suffixs)) {
+            $suffixs = preg_split('/,/', $suffixs) ?: [];
+        }
+
+        return in_array(
+            $normalizeDomain($suffix),
+            array_map($normalizeDomain, $suffixs),
+            true
+        );
     }
 
-    public static function trafficConvert(int $byte)
+    public static function trafficConvert(float $byte)
     {
         $kb = 1024;
         $mb = 1048576;
@@ -108,18 +150,36 @@ class Helper
         }
     }
 
-    public static function getSubscribeUrl($path)
+    public static function getSubscribeUrl(string $token, $subscribeUrl = null)
     {
-        $subscribeUrls = explode(',', admin_setting('subscribe_url'));
-        $subscribeUrl = $subscribeUrls[array_rand($subscribeUrls)];
-        $subscribeUrl = self::replaceByPattern($subscribeUrl);
-        if ($subscribeUrl) return $subscribeUrl . $path;
-        return url($path);
+        $path = route('client.subscribe', ['token' => $token], false);
+        
+        if ($subscribeUrl) {
+            $finalUrl = rtrim($subscribeUrl, '/') . $path;
+            return HookManager::filter('subscribe.url', $finalUrl);
+        }
+        
+        $urlString = (string)admin_setting('subscribe_url', '');
+        $subscribeUrlList = $urlString ? explode(',', $urlString) : [];
+        
+        if (empty($subscribeUrlList)) {
+            return HookManager::filter('subscribe.url', url($path));
+        }
+        
+        $selectedUrl = self::replaceByPattern(Arr::random($subscribeUrlList));
+        $finalUrl = rtrim($selectedUrl, '/') . $path;
+        
+        return HookManager::filter('subscribe.url', $finalUrl);
     }
 
-    public static function randomPort($range) {
-        $portRange = explode('-', $range);
-        return rand($portRange[0], $portRange[1]);
+    public static function randomPort($range): int {
+        $portRange = explode('-', (string) $range, 2);
+        $min = (int) ($portRange[0] ?? 0);
+        $max = (int) ($portRange[1] ?? $portRange[0] ?? 0);
+        if ($min > $max) {
+            [$min, $max] = [$max, $min];
+        }
+        return random_int($min, $max);
     }
 
     public static function base64EncodeUrlSafe($data)
@@ -158,5 +218,103 @@ class Helper
 
     public static function getIpByDomainName($domain) {
         return gethostbynamel($domain) ?: [];
+    }
+    
+    public static function getTlsFingerprint($utls = null)
+    {
+
+        if (is_array($utls) || is_object($utls)) {
+            if (!data_get($utls, 'enabled')) {
+                return null;
+            }
+            $fingerprint = data_get($utls, 'fingerprint', 'chrome');
+            if ($fingerprint !== 'random') {
+                return $fingerprint;
+            }
+        }
+
+        $fingerprints = ['chrome', 'firefox', 'safari', 'ios', 'edge', 'qq'];
+        return Arr::random($fingerprints);
+    }
+
+    public static function normalizeEchSettings($ech = null): ?array
+    {
+        if (!is_array($ech) && !is_object($ech)) {
+            return null;
+        }
+
+        if (!data_get($ech, 'enabled')) {
+            return null;
+        }
+
+        return array_filter([
+            'enabled' => true,
+            'config' => self::trimToNull(data_get($ech, 'config')),
+            'query_server_name' => self::trimToNull(data_get($ech, 'query_server_name')),
+            'key' => self::trimToNull(data_get($ech, 'key')),
+            'key_path' => self::trimToNull(data_get($ech, 'key_path')),
+            'config_path' => self::trimToNull(data_get($ech, 'config_path')),
+        ], static fn($value) => $value !== null);
+    }
+
+    public static function toMihomoEchConfig(?string $config): ?string
+    {
+        $config = self::trimToNull($config);
+        if (!$config) {
+            return null;
+        }
+
+        if (str_starts_with($config, '-----BEGIN')) {
+            if (preg_match('/-----BEGIN ECH CONFIGS-----\s*(.*?)\s*-----END ECH CONFIGS-----/s', $config, $matches)) {
+                return preg_replace('/\s+/', '', $matches[1]);
+            }
+            return null;
+        }
+
+        return preg_replace('/\s+/', '', $config);
+    }
+
+    public static function trimToNull($value): ?string
+    {
+        if (!is_string($value)) {
+            return null;
+        }
+
+        $value = trim($value);
+        return $value === '' ? null : $value;
+    }
+
+    public static function encodeURIComponent($str) {
+        $revert = array('%21'=>'!', '%2A'=>'*', '%27'=>"'", '%28'=>'(', '%29'=>')');
+        return strtr(rawurlencode($str), $revert);
+    }
+
+    public static function getEmailSuffix(): array|bool
+    {
+        $suffix = admin_setting('email_whitelist_suffix', Dict::EMAIL_WHITELIST_SUFFIX_DEFAULT);
+        if (!is_array($suffix)) {
+            return preg_split('/,/', $suffix);
+        }
+        return $suffix;
+    }
+    
+    /**
+     * convert the transfer_enable to GB
+     * @param float $transfer_enable
+     * @return float
+     */
+    public static function transferToGB(float $transfer_enable): float
+    {
+        return $transfer_enable / 1073741824;
+    }
+
+    /**
+     * 转义 Telegram Markdown 特殊字符
+     * @param string $text
+     * @return string
+     */
+    public static function escapeMarkdown(string $text): string
+    {
+        return str_replace(['_', '*', '`', '['], ['\_', '\*', '\`', '\['], $text);
     }
 }
