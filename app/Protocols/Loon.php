@@ -89,7 +89,9 @@ class Loon extends AbstractProtocol
                 ->all();
             switch ($plugin) {
                 case 'obfs':
-                    $config[] = "obfs-name={$parsedOpts['obfs']}";
+                    if (!empty($parsedOpts['obfs'])) {
+                        $config[] = "obfs-name={$parsedOpts['obfs']}";
+                    }
                     if (isset($parsedOpts['obfs-host'])) {
                         $config[] = "obfs-host={$parsedOpts['obfs-host']}";
                     }
@@ -135,15 +137,17 @@ class Loon extends AbstractProtocol
                 $tcpSettings = data_get($protocol_settings, 'network_settings');
                 if (data_get($tcpSettings, 'header.type'))
                     $config = str_replace('transport=tcp', "transport={$tcpSettings['header']['type']}", $config);
-                if (data_get($tcpSettings, key: 'header.request.path')) {
-                    $paths = data_get($tcpSettings, key: 'header.request.path');
-                    $path = $paths[array_rand($paths)];
-                    $config[] = "path={$path}";
+                if ($paths = data_get($tcpSettings, 'header.request.path')) {
+                    $path = is_array($paths) ? $paths[array_rand($paths)] : $paths;
+                    if (is_string($path) && $path !== '') {
+                        $config[] = "path={$path}";
+                    }
                 }
-                if (data_get($tcpSettings, key: 'header.request.headers.Host')) {
-                    $hosts = data_get($tcpSettings, key: 'header.request.headers.Host');
-                    $host = $hosts[array_rand($hosts)];
-                    $config[] = "host={$host}";
+                if ($hosts = data_get($tcpSettings, 'header.request.headers.Host')) {
+                    $host = is_array($hosts) ? $hosts[array_rand($hosts)] : $hosts;
+                    if (is_string($host) && $host !== '') {
+                        $config[] = "host={$host}";
+                    }
                 }
                 break;
             case 'ws':
@@ -343,12 +347,13 @@ class Loon extends AbstractProtocol
         if ($protocol_settings['version'] != 2) {
             return;
         }
+        $serverName = data_get($protocol_settings, 'tls.server_name');
         $config = [
             "{$server['name']}=Hysteria2",
             $server['host'],
             $server['port'],
             $password,
-            $protocol_settings['tls']['server_name'] ? "sni={$protocol_settings['tls']['server_name']}" : "(null)"
+            $serverName ? "sni={$serverName}" : ''
         ];
         if (data_get($protocol_settings, 'tls.allow_insecure'))
             $config[] = "skip-cert-verify=true";

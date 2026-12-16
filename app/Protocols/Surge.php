@@ -60,8 +60,11 @@ class Surge extends AbstractProtocol
                 $proxyGroup .= $item['name'] . ', ';
             }
             if ($item['type'] === Server::TYPE_HYSTERIA) {
-                $proxies .= self::buildHysteria($item['password'], $item);
-                $proxyGroup .= $item['name'] . ', ';
+                $hysteriaProxy = self::buildHysteria($item['password'], $item);
+                if ($hysteriaProxy !== '') {
+                    $proxies .= $hysteriaProxy;
+                    $proxyGroup .= $item['name'] . ', ';
+                }
             }
             if ($item['type'] === Server::TYPE_ANYTLS) {
                 $proxies .= self::buildAnyTLS($item['password'], $item);
@@ -132,7 +135,9 @@ class Surge extends AbstractProtocol
                 ->all();
             switch ($plugin) {
                 case 'obfs':
-                    $config[] = "obfs={$parsedOpts['obfs']}";
+                    if (!empty($parsedOpts['obfs'])) {
+                        $config[] = "obfs={$parsedOpts['obfs']}";
+                    }
                     if (isset($parsedOpts['obfs-host'])) {
                         $config[] = "obfs-host={$parsedOpts['obfs-host']}";
                     }
@@ -236,12 +241,13 @@ class Surge extends AbstractProtocol
         $protocol_settings = $server['protocol_settings'];
         if ($protocol_settings['version'] != 2)
             return '';
+        $serverName = data_get($protocol_settings, 'tls.server_name');
         $config = [
             "{$server['name']} = hysteria2",
             "{$server['host']}",
             "{$server['port']}",
             "password={$password}",
-            $protocol_settings['tls']['server_name'] ? "sni={$protocol_settings['tls']['server_name']}" : "",
+            $serverName ? "sni={$serverName}" : "",
             // 'tfo=true', 
             'udp-relay=true'
         ];

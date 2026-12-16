@@ -120,7 +120,9 @@ class Surfboard extends AbstractProtocol
                 ->all();
             switch ($plugin) {
                 case 'obfs':
-                    $config[] = "obfs={$parsedOpts['obfs']}";
+                    if (!empty($parsedOpts['obfs'])) {
+                        $config[] = "obfs={$parsedOpts['obfs']}";
+                    }
                     if (isset($parsedOpts['obfs-host'])) {
                         $config[] = "obfs-host={$parsedOpts['obfs-host']}";
                     }

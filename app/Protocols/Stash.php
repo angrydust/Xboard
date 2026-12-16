@@ -209,15 +209,11 @@ class Stash extends AbstractProtocol
             // 根据插件类型进行字段映射
             switch ($plugin) {
                 case 'obfs':
-                    $array['plugin-opts'] = [
-                        'mode' => $parsedOpts['obfs'],
-                        'host' => $parsedOpts['obfs-host'],
-                    ];
-
-                    // 可选path参数
-                    if (isset($parsedOpts['path'])) {
-                        $array['plugin-opts']['path'] = $parsedOpts['path'];
-                    }
+                    $array['plugin-opts'] = array_filter([
+                        'mode' => $parsedOpts['obfs'] ?? null,
+                        'host' => $parsedOpts['obfs-host'] ?? null,
+                        'path' => $parsedOpts['path'] ?? null,
+                    ], static fn ($v) => $v !== null && $v !== '');
                     break;
 
                 case 'v2ray-plugin':
@@ -315,6 +311,9 @@ class Stash extends AbstractProtocol
                 $array['skip-cert-verify'] = data_get($protocol_settings, 'tls_settings.allow_insecure');
                 if ($serverName = data_get($protocol_settings, 'tls_settings.server_name')) {
                     $array['servername'] = $serverName;
+                }
+                if ($flow = data_get($protocol_settings, 'flow')) {
+                    $array['flow'] = $flow;
                 }
                 break;
             case 2:

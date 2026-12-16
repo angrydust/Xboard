@@ -152,7 +152,7 @@ class SingBox extends AbstractProtocol
             }
             if (
                 $item['type'] === Server::TYPE_VLESS
-                && in_array(data_get($protocol_settings, 'network'), ['tcp', 'ws', 'grpc', 'http', 'quic', 'httpupgrade'])
+                && in_array(data_get($protocol_settings, 'network'), ['tcp', 'ws', 'grpc', 'http', 'h2', 'quic', 'httpupgrade'])
             ) {
                 $vlessConfig = $this->buildVless($this->user['uuid'], $item);
                 $proxies[] = $vlessConfig;
@@ -720,7 +720,7 @@ class SingBox extends AbstractProtocol
             default => [
                 'type' => 'hysteria',
                 'auth_str' => $password,
-                'obfs' => data_get($protocol_settings, 'obfs.password'),
+                'obfs' => data_get($protocol_settings, 'obfs.open') ? data_get($protocol_settings, 'obfs.password') : null,
                 'disable_mtu_discovery' => true,
             ]
         };
@@ -777,9 +777,13 @@ class SingBox extends AbstractProtocol
             'tls' => [
                 'enabled' => true,
                 'insecure' => (bool) data_get($protocol_settings, 'tls.allow_insecure', false),
-                'alpn' => data_get($protocol_settings, 'alpn', ['h3']),
             ]
         ];
+
+        $alpn = data_get($protocol_settings, 'alpn');
+        if (!empty($alpn)) {
+            $array['tls']['alpn'] = is_array($alpn) ? array_values($alpn) : [$alpn];
+        }
 
         if ($serverName = data_get($protocol_settings, 'tls.server_name')) {
             $array['tls']['server_name'] = $serverName;
@@ -849,7 +853,12 @@ class SingBox extends AbstractProtocol
         $transport = match (data_get($protocol_settings, 'network')) {
             'tcp' => data_get($protocol_settings, 'network_settings.header.type') === 'http' ? [
                 'type' => 'http',
-                'path' => Arr::random(data_get($protocol_settings, 'network_settings.header.request.path', ['/'])),
+                'path' => (static function ($paths) {
+                    if (is_array($paths)) {
+                        return !empty($paths) ? Arr::random($paths) : '/';
+                    }
+                    return is_string($paths) && $paths !== '' ? $paths : '/';
+                })(data_get($protocol_settings, 'network_settings.header.request.path', ['/'])),
                 'host' => data_get($protocol_settings, 'network_settings.header.request.headers.Host', [])
             ] : null,
             'ws' => [

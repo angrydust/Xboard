@@ -154,8 +154,9 @@ class Shadowrocket extends AbstractProtocol
                     $config['path'] = $path;
                 }
                 if ($host = data_get($protocol_settings, 'network_settings.host')) {
-                    $config['obfsParam'] = $host[0] ?? $server['host'];
-                    $config['peer'] = $host [0] ?? $server['host'];
+                    $resolvedHost = is_array($host) ? ($host[0] ?? $server['host']) : $host;
+                    $config['obfsParam'] = $resolvedHost;
+                    $config['peer'] = $resolvedHost;
                 }
                 break;
             case 'xhttp':
@@ -395,8 +396,9 @@ class Shadowrocket extends AbstractProtocol
                     $params['mport'] = $server['ports'];
                 $query = http_build_query($params);
                 $addr = Helper::wrapIPv6($server['host']);
+                $name = rawurlencode($server['name']);
 
-                $uri = "hysteria://{$addr}:{$server['port']}?{$query}#{$server['name']}";
+                $uri = "hysteria://{$addr}:{$server['port']}?{$query}#{$name}";
                 $uri .= "\r\n";
                 break;
             case 2:
@@ -426,8 +428,9 @@ class Shadowrocket extends AbstractProtocol
                 }
                 $query = http_build_query($params);
                 $addr = Helper::wrapIPv6($server['host']);
+                $name = rawurlencode($server['name']);
 
-                $uri = "hysteria2://{$password}@{$addr}:{$server['port']}?{$query}#{$server['name']}";
+                $uri = "hysteria2://{$password}@{$addr}:{$server['port']}?{$query}#{$name}";
                 $uri .= "\r\n";
                 break;
         }
@@ -437,8 +440,12 @@ class Shadowrocket extends AbstractProtocol
     {
         $protocol_settings = $server['protocol_settings'];
         $name = rawurlencode($server['name']);
+        $alpn = data_get($protocol_settings, 'alpn');
+        if (is_array($alpn)) {
+            $alpn = implode(',', $alpn);
+        }
         $params = [
-            'alpn' => data_get($protocol_settings, 'alpn'),
+            'alpn' => $alpn,
             'sni' => data_get($protocol_settings, 'tls.server_name'),
             'insecure' => data_get($protocol_settings, 'tls.allow_insecure'),
             'congestion_control' => data_get($protocol_settings, 'congestion_control', 'cubic')

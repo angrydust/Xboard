@@ -141,12 +141,30 @@ abstract class AbstractProtocol
      */
     private function checkRequirements(array $requirements, array $server): bool
     {
+        if (!empty($requirements['incompatible'])) {
+            return false;
+        }
+
+        if (isset($requirements['base_version']) && is_string($requirements['base_version'])) {
+            $baseVersion = $requirements['base_version'];
+            if (
+                $baseVersion !== '0.0.0'
+                && !blank($this->clientVersion)
+                && version_compare($this->clientVersion, $baseVersion, '<')
+            ) {
+                return false;
+            }
+        }
+
         foreach ($requirements as $field => $filterRule) {
-            if (in_array($field, ['base_version', 'incompatible'])) {
+            if (in_array($field, ['base_version', 'incompatible'], true)) {
                 continue;
             }
 
             $actualValue = data_get($server, $field);
+            if (is_bool($actualValue)) {
+                $actualValue = (int) $actualValue;
+            }
 
             if (is_array($filterRule) && isset($filterRule['whitelist'])) {
                 $allowedValues = $filterRule['whitelist'];
@@ -166,7 +184,11 @@ abstract class AbstractProtocol
                         return false;
                     }
                     $requiredVersion = $allowedValues[$actualValue];
-                    if ($requiredVersion !== '0.0.0' && version_compare($this->clientVersion, $requiredVersion, '<')) {
+                    if (
+                        $requiredVersion !== '0.0.0'
+                        && !blank($this->clientVersion)
+                        && version_compare($this->clientVersion, $requiredVersion, '<')
+                    ) {
                         return false;
                     }
                     continue;
@@ -186,7 +208,11 @@ abstract class AbstractProtocol
                 continue;
             }
             $requiredVersion = $allowedValues[$actualValue];
-            if ($requiredVersion !== '0.0.0' && version_compare($this->clientVersion, $requiredVersion, '<')) {
+            if (
+                $requiredVersion !== '0.0.0'
+                && !blank($this->clientVersion)
+                && version_compare($this->clientVersion, $requiredVersion, '<')
+            ) {
                 return false;
             }
         }

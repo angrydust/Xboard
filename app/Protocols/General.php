@@ -101,11 +101,14 @@ class General extends AbstractProtocol
             case 'tcp':
                 if (data_get($protocol_settings, 'network_settings.header.type', 'none') !== 'none') {
                     $config['type'] = data_get($protocol_settings, 'network_settings.header.type', 'http');
-                    $config['path'] = Arr::random(data_get($protocol_settings, 'network_settings.header.request.path', ['/']));
-                    $config['host'] =
-                        data_get($protocol_settings, 'network_settings.header.request.headers.Host')
-                        ? Arr::random(data_get($protocol_settings, 'network_settings.header.request.headers.Host', ['/']), )
-                        : null;
+                    $paths = data_get($protocol_settings, 'network_settings.header.request.path', ['/']);
+                    $config['path'] = is_array($paths)
+                        ? (!empty($paths) ? Arr::random($paths) : '/')
+                        : (is_string($paths) && $paths !== '' ? $paths : '/');
+                    $hosts = data_get($protocol_settings, 'network_settings.header.request.headers.Host');
+                    $config['host'] = is_array($hosts)
+                        ? (!empty($hosts) ? Arr::random($hosts) : null)
+                        : (is_string($hosts) && $hosts !== '' ? $hosts : null);
                 }
                 break;
             case 'ws':
@@ -220,9 +223,9 @@ class General extends AbstractProtocol
                     $config['host'] = is_array($h2Host) ? implode(',', $h2Host) : $h2Host;
                 break;
             case 'kcp':
-                if ($path = data_get($protocol_settings, 'network_settings.seed'))
-                    $config['path'] = $path;
-                $config['type'] = data_get($protocol_settings, 'network_settings.header.type', 'none');
+                if ($seed = data_get($protocol_settings, 'network_settings.seed'))
+                    $config['seed'] = $seed;
+                $config['headerType'] = data_get($protocol_settings, 'network_settings.header.type', 'none');
                 break;
             case 'httpupgrade':
                 if ($path = data_get($protocol_settings, 'network_settings.path'))
