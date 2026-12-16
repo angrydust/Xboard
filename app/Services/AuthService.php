@@ -54,13 +54,31 @@ class AuthService
 
     public static function findUserByBearerToken(string $bearerToken): ?User
     {
-        $token = str_replace('Bearer ', '', $bearerToken);
-        
+        $token = trim(preg_replace('/^Bearer\s+/i', '', trim($bearerToken)) ?? '');
+        if ($token === '') {
+            return null;
+        }
+
         $accessToken = PersonalAccessToken::findToken($token);
-        
-        $tokenable = $accessToken?->tokenable;
-        
-        return $tokenable instanceof User ? $tokenable : null;
+        if (!$accessToken) {
+            return null;
+        }
+
+        if ($accessToken->expires_at && $accessToken->expires_at->isPast()) {
+            return null;
+        }
+
+        $expiration = config('sanctum.expiration');
+        if (is_numeric($expiration) && $accessToken->created_at && $accessToken->created_at->lte(now()->subMinutes((int) $expiration))) {
+            return null;
+        }
+
+        $tokenable = $accessToken->tokenable;
+        if (!($tokenable instanceof User) || $tokenable->banned) {
+            return null;
+        }
+
+        return $tokenable;
     }
 
     /**

@@ -11,11 +11,29 @@ use Illuminate\Http\Request;
 
 class TicketController extends Controller
 {
+    private const ALLOWED_FILTER_FIELDS = [
+        'id',
+        'user_id',
+        'subject',
+        'level',
+        'status',
+        'reply_status',
+        'last_reply_user_id',
+        'created_at',
+        'updated_at',
+    ];
+
     private function applyFiltersAndSorts(Request $request, $builder)
     {
-        if ($request->has('filter')) {
+        if ($request->has('filter') && is_array($request->input('filter'))) {
             collect($request->input('filter'))->each(function ($filter) use ($builder) {
+                if (!is_array($filter) || !isset($filter['id']) || !is_string($filter['id']) || !array_key_exists('value', $filter)) {
+                    return;
+                }
                 $key = $filter['id'];
+                if (!in_array($key, self::ALLOWED_FILTER_FIELDS, true)) {
+                    return;
+                }
                 $value = $filter['value'];
                 $builder->where(function ($query) use ($key, $value) {
                     if (is_array($value)) {
@@ -27,10 +45,16 @@ class TicketController extends Controller
             });
         }
 
-        if ($request->has('sort')) {
+        if ($request->has('sort') && is_array($request->input('sort'))) {
             collect($request->input('sort'))->each(function ($sort) use ($builder) {
+                if (!is_array($sort) || !isset($sort['id']) || !is_string($sort['id'])) {
+                    return;
+                }
                 $key = $sort['id'];
-                $value = $sort['desc'] ? 'DESC' : 'ASC';
+                if (!in_array($key, self::ALLOWED_FILTER_FIELDS, true)) {
+                    return;
+                }
+                $value = !empty($sort['desc']) ? 'DESC' : 'ASC';
                 $builder->orderBy($key, $value);
             });
         }

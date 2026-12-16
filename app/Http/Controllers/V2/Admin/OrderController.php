@@ -63,6 +63,34 @@ class OrderController extends Controller
         return $this->paginate($paginatedResults);
     }
 
+    private const ALLOWED_FILTER_FIELDS = [
+        'id',
+        'user_id',
+        'plan_id',
+        'payment_id',
+        'period',
+        'trade_no',
+        'total_amount',
+        'handling_amount',
+        'balance_amount',
+        'surplus_credit',
+        'surplus_amount',
+        'type',
+        'status',
+        'coupon_id',
+        'commission_status',
+        'invite_user_id',
+        'actual_commission_balance',
+        'commission_rate',
+        'commission_auto_check',
+        'commission_balance',
+        'discount_amount',
+        'paid_at',
+        'callback_no',
+        'created_at',
+        'updated_at',
+    ];
+
     private function applyFiltersAndSorts(Request $request, Builder $builder): void
     {
         $this->applyFilters($request, $builder);
@@ -71,12 +99,18 @@ class OrderController extends Controller
 
     private function applyFilters(Request $request, Builder $builder): void
     {
-        if (!$request->has('filter')) {
+        if (!$request->has('filter') || !is_array($request->input('filter'))) {
             return;
         }
 
         collect($request->input('filter'))->each(function ($filter) use ($builder) {
+            if (!is_array($filter) || !isset($filter['id']) || !is_string($filter['id']) || !array_key_exists('value', $filter)) {
+                return;
+            }
             $field = $filter['id'];
+            if (!in_array($field, self::ALLOWED_FILTER_FIELDS, true)) {
+                return;
+            }
             $value = $filter['value'];
 
             $builder->where(function ($query) use ($field, $value) {
@@ -87,6 +121,10 @@ class OrderController extends Controller
 
     private function buildFilterQuery(Builder $query, string $field, mixed $value): void
     {
+        if (!in_array($field, self::ALLOWED_FILTER_FIELDS, true)) {
+            return;
+        }
+
         // Handle array values for 'in' operations
         if (is_array($value)) {
             $query->whereIn($field, $value);
@@ -100,6 +138,16 @@ class OrderController extends Controller
         }
 
         [$operator, $filterValue] = explode(':', $value, 2);
+        $normalizedOp = strtolower($operator);
+
+        if ($normalizedOp === 'null') {
+            $query->whereNull($field);
+            return;
+        }
+        if ($normalizedOp === 'notnull') {
+            $query->whereNotNull($field);
+            return;
+        }
 
         // Convert numeric strings to appropriate type
         if (is_numeric($filterValue)) {
@@ -109,7 +157,7 @@ class OrderController extends Controller
         }
 
         // Apply operator
-        $query->where($field, match (strtolower($operator)) {
+        $query->where($field, match ($normalizedOp) {
             'eq' => '=',
             'gt' => '>',
             'gte' => '>=',
@@ -117,25 +165,28 @@ class OrderController extends Controller
             'lte' => '<=',
             'like' => 'like',
             'notlike' => 'not like',
-            'null' => static fn($q) => $q->whereNull($field),
-            'notnull' => static fn($q) => $q->whereNotNull($field),
             default => 'like'
-        }, match (strtolower($operator)) {
+        }, match ($normalizedOp) {
             'like', 'notlike' => "%{$filterValue}%",
-            'null', 'notnull' => null,
             default => $filterValue
         });
     }
 
     private function applySorting(Request $request, Builder $builder): void
     {
-        if (!$request->has('sort')) {
+        if (!$request->has('sort') || !is_array($request->input('sort'))) {
             return;
         }
 
         collect($request->input('sort'))->each(function ($sort) use ($builder) {
+            if (!is_array($sort) || !isset($sort['id']) || !is_string($sort['id'])) {
+                return;
+            }
             $field = $sort['id'];
-            $direction = $sort['desc'] ? 'DESC' : 'ASC';
+            if (!in_array($field, self::ALLOWED_FILTER_FIELDS, true)) {
+                return;
+            }
+            $direction = !empty($sort['desc']) ? 'DESC' : 'ASC';
             $builder->orderBy($field, $direction);
         });
     }

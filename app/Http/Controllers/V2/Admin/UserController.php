@@ -46,6 +46,97 @@ class UserController extends Controller
         return $this->success($result);
     }
 
+    private const ALLOWED_FILTER_FIELDS = [
+        'id',
+        'email',
+        'uuid',
+        'invite_user_id',
+        'plan_id',
+        'group_id',
+        'group_ids',
+        'transfer_enable',
+        'speed_limit',
+        'u',
+        'd',
+        't',
+        'total_used',
+        'banned',
+        'remind_expire',
+        'remind_traffic',
+        'expired_at',
+        'balance',
+        'commission_balance',
+        'commission_rate',
+        'commission_type',
+        'device_limit',
+        'discount',
+        'last_login_at',
+        'parent_id',
+        'is_admin',
+        'is_staff',
+        'next_reset_at',
+        'last_reset_at',
+        'telegram_id',
+        'reset_count',
+        'remarks',
+        'created_at',
+        'updated_at',
+    ];
+
+    private const ALLOWED_SORT_FIELDS = [
+        'id',
+        'email',
+        'uuid',
+        'invite_user_id',
+        'plan_id',
+        'group_id',
+        'transfer_enable',
+        'speed_limit',
+        'u',
+        'd',
+        't',
+        'total_used',
+        'banned',
+        'expired_at',
+        'balance',
+        'commission_balance',
+        'commission_rate',
+        'commission_type',
+        'device_limit',
+        'discount',
+        'last_login_at',
+        'parent_id',
+        'is_admin',
+        'is_staff',
+        'next_reset_at',
+        'last_reset_at',
+        'telegram_id',
+        'reset_count',
+        'created_at',
+        'updated_at',
+    ];
+
+    private const ALLOWED_FILTER_RELATIONS = [
+        'invite_user' => ['id', 'email', 'uuid'],
+        'plan' => ['id', 'name', 'group_id'],
+        'group' => ['id', 'name'],
+    ];
+
+    private function isAllowedFilterField(string $field): bool
+    {
+        if (str_contains($field, '.')) {
+            $parts = explode('.', $field);
+            if (count($parts) !== 2) {
+                return false;
+            }
+            [$relation, $relationField] = $parts;
+            return isset(self::ALLOWED_FILTER_RELATIONS[$relation])
+                && in_array($relationField, self::ALLOWED_FILTER_RELATIONS[$relation], true);
+        }
+
+        return in_array($field, self::ALLOWED_FILTER_FIELDS, true);
+    }
+
     // Apply filters and sorts to the query builder.
     private function applyFiltersAndSorts(Request $request, Builder|QueryBuilder $builder): void
     {
@@ -56,14 +147,20 @@ class UserController extends Controller
     // Apply filters to the query builder.
     private function applyFilters(Request $request, Builder|QueryBuilder $builder): void
     {
-        if (!$request->has('filter')) {
+        if (!$request->has('filter') || !is_array($request->input('filter'))) {
             return;
         }
 
         collect($request->input('filter'))->each(function ($filter) use ($builder) {
+            if (!is_array($filter) || !isset($filter['id']) || !is_string($filter['id']) || !array_key_exists('value', $filter)) {
+                return;
+            }
             $field = $filter['id'];
+            if (!$this->isAllowedFilterField($field)) {
+                return;
+            }
             $value = $filter['value'];
-            $logic = strtolower($filter['logic'] ?? 'and');
+            $logic = strtolower((string) ($filter['logic'] ?? 'and'));
 
             if ($logic === 'or') {
                 $builder->orWhere(function ($query) use ($field, $value) {
@@ -85,7 +182,11 @@ class UserController extends Controller
             if (!method_exists($query, 'whereHas')) {
                 return;
             }
-            [$relation, $relationField] = explode('.', $field);
+            [$relation, $relationField] = explode('.', $field, 2);
+            if (!isset(self::ALLOWED_FILTER_RELATIONS[$relation])
+                || !in_array($relationField, self::ALLOWED_FILTER_RELATIONS[$relation], true)) {
+                return;
+            }
             $query->whereHas($relation, function ($q) use ($relationField, $value) {
                 if (is_array($value)) {
                     $values = $relationField === 'email'
@@ -106,6 +207,10 @@ class UserController extends Controller
             return;
         }
 
+        if (!in_array($field, self::ALLOWED_FILTER_FIELDS, true)) {
+            return;
+        }
+
         // 处理数组值的 'in' 操作
         if (is_array($value)) {
             $values = $field === 'email'
@@ -118,7 +223,7 @@ class UserController extends Controller
         // 处理基于运算符的过滤
         if (!is_string($value) || !str_contains($value, ':')) {
             $filterValue = $field === 'email' ? User::normalizeEmail((string) $value) : $value;
-            $query->where($field, 'like', "%{$filterValue}%");
+            $query->where($field === 'group_ids' ? 'group_id' : $field, 'like', "%{$filterValue}%");
             return;
         }
 
@@ -137,6 +242,7 @@ class UserController extends Controller
         // 处理计算字段
         $queryField = match ($field) {
             'total_used' => DB::raw('(u + d)'),
+            'group_ids' => 'group_id',
             default => $field
         };
 
@@ -146,13 +252,19 @@ class UserController extends Controller
     // Apply sorting rules to the query builder.
     private function applySorting(Request $request, Builder|QueryBuilder $builder): void
     {
-        if (!$request->has('sort')) {
+        if (!$request->has('sort') || !is_array($request->input('sort'))) {
             return;
         }
 
         collect($request->input('sort'))->each(function ($sort) use ($builder) {
-            $field = $sort['id'];
-            $direction = $sort['desc'] ? 'DESC' : 'ASC';
+            if (!is_array($sort) || !isset($sort['id']) || !is_string($sort['id'])) {
+                return;
+            }
+            $field = $sort['id'] === 'group_ids' ? 'group_id' : $sort['id'];
+            if (!in_array($field, self::ALLOWED_SORT_FIELDS, true)) {
+                return;
+            }
+            $direction = !empty($sort['desc']) ? 'DESC' : 'ASC';
             $builder->orderBy($field, $direction);
         });
     }

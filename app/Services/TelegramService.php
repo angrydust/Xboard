@@ -147,14 +147,25 @@ class TelegramService
 
             return $data;
 
+        } catch (ApiException $e) {
+            Log::error('Telegram API 请求失败', [
+                'method' => $method,
+                'error' => $this->sanitizeSensitiveData($e->getMessage()),
+            ]);
+
+            throw new ApiException($this->sanitizeSensitiveData($e->getMessage()), $e->getCode());
         } catch (\Exception $e) {
             Log::error('Telegram API 请求失败', [
                 'method' => $method,
-                'params' => $params,
-                'error' => $e->getMessage(),
+                'error' => $this->sanitizeSensitiveData($e->getMessage()),
             ]);
 
-            throw new ApiException("Telegram 服务错误: {$e->getMessage()}");
+            throw new ApiException('Telegram 服务暂时不可用');
         }
+    }
+
+    protected function sanitizeSensitiveData(string $message): string
+    {
+        return preg_replace('/bot\d+:[A-Za-z0-9_-]+/', 'bot[REDACTED]', $message) ?? 'Telegram 服务错误';
     }
 }
