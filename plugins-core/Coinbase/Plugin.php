@@ -78,24 +78,52 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     public function notify($params): array
     {
-        $payload = trim(request()->getContent());
-        $json_param = json_decode($payload, true);
+        $webhookKey = trim((string) $this->getConfig('coinbase_webhook_key'));
+        if ($webhookKey === '') {
+            throw new ApiException('Webhook key is not configured', 500);
+        }
 
-        $headerName = 'X-Cc-Webhook-Signature';
-        $headers = getallheaders();
-        $signatureHeader = isset($headers[$headerName]) ? $headers[$headerName] : '';
-        $computedSignature = \hash_hmac('sha256', $payload, $this->getConfig('coinbase_webhook_key'));
+        $rawPayload = (string) request()->getContent();
+        $trimmedPayload = trim($rawPayload);
+        $json_param = json_decode($trimmedPayload, true);
+        if (!is_array($json_param)) {
+            throw new ApiException('Invalid webhook payload', 400);
+        }
 
-        if (!$this->hashEqual($signatureHeader, $computedSignature)) {
+        $signatureHeader = trim((string) request()->header('X-Cc-Webhook-Signature', ''));
+        $rawSignature = \hash_hmac('sha256', $rawPayload, $webhookKey);
+        $trimmedSignature = \hash_hmac('sha256', $trimmedPayload, $webhookKey);
+
+        if (
+            $signatureHeader === ''
+            || (!$this->hashEqual($rawSignature, $signatureHeader) && !$this->hashEqual($trimmedSignature, $signatureHeader))
+        ) {
             throw new ApiException('HMAC signature does not match', 400);
         }
 
-        $out_trade_no = $json_param['event']['data']['metadata']['outTradeNo'];
-        $pay_trade_no = $json_param['event']['id'];
-        
+        $eventType = (string) ($json_param['event']['type'] ?? '');
+        if (!in_array($eventType, ['charge:confirmed', 'charge:resolved'], true)) {
+            return [
+                'ignored' => true,
+                'custom_result' => 'success',
+            ];
+        }
+
+        $out_trade_no = (string) ($json_param['event']['data']['metadata']['outTradeNo'] ?? '');
+        $pay_trade_no = (string) ($json_param['event']['id'] ?? '');
+        if ($out_trade_no === '' || $pay_trade_no === '') {
+            throw new ApiException('Invalid webhook event data', 400);
+        }
+
+        $localPricing = $json_param['event']['data']['pricing']['local'] ?? null;
+        if (!is_array($localPricing) || strtoupper((string) ($localPricing['currency'] ?? '')) !== 'CNY' || !is_numeric($localPricing['amount'] ?? null)) {
+            throw new ApiException('Invalid charge pricing data', 400);
+        }
+
         return [
             'trade_no' => $out_trade_no,
-            'callback_no' => $pay_trade_no
+            'callback_no' => $pay_trade_no,
+            'paid_amount' => (int) round((float) $localPricing['amount'] * 100),
         ];
     }
 

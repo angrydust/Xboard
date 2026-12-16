@@ -75,38 +75,69 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         ];
     }
 
-    public function notify($params): array|string
+    public function notify($params): array
     {
-        if (!isset($params['merchant']) || $params['merchant'] != trim($this->getConfig('coinpayments_merchant_id'))) {
-            throw new ApiException('No or incorrect Merchant ID passed');
+        $expectedMerchant = trim((string) $this->getConfig('coinpayments_merchant_id'));
+        $ipnSecret = trim((string) $this->getConfig('coinpayments_ipn_secret'));
+        if ($expectedMerchant === '' || $ipnSecret === '') {
+            throw new ApiException('CoinPayments IPN is not configured', 500);
         }
 
-        $headers = getallheaders();
+        $merchant = (string) ($params['merchant'] ?? '');
+        if ($merchant === '' || !hash_equals($expectedMerchant, $merchant)) {
+            throw new ApiException('No or incorrect Merchant ID passed', 400);
+        }
 
-        ksort($params);
-        reset($params);
-        $request = stripslashes(http_build_query($params));
+        $signHeader = trim((string) request()->header('HMAC', ''));
+        $rawContent = (string) request()->getContent();
 
-        $headerName = 'Hmac';
-        $signHeader = isset($headers[$headerName]) ? $headers[$headerName] : '';
+        $signatureValid = false;
+        if ($signHeader !== '') {
+            if ($rawContent !== '') {
+                $rawHmac = hash_hmac('sha512', $rawContent, $ipnSecret);
+                $signatureValid = hash_equals($rawHmac, $signHeader);
+            }
+            if (!$signatureValid) {
+                $sortedParams = $params;
+                ksort($sortedParams);
+                $fallbackHmac = hash_hmac('sha512', http_build_query($sortedParams), $ipnSecret);
+                $signatureValid = hash_equals($fallbackHmac, $signHeader);
+            }
+        }
 
-        $hmac = hash_hmac("sha512", $request, trim($this->getConfig('coinpayments_ipn_secret')));
-
-        if (!hash_equals($hmac, $signHeader)) {
+        if (!$signatureValid) {
             throw new ApiException('HMAC signature does not match', 400);
         }
 
-        $status = $params['status'];
-        if ($status >= 100 || $status == 2) {
+        $status = (int) ($params['status'] ?? 0);
+        if ($status >= 100 || $status === 2) {
+            $expectedCurrency = strtoupper(trim((string) $this->getConfig('coinpayments_currency')));
+            $actualCurrency = strtoupper(trim((string) ($params['currency1'] ?? '')));
+            if ($expectedCurrency === '' || $actualCurrency !== $expectedCurrency) {
+                throw new ApiException('Currency mismatch', 400);
+            }
+            if (!isset($params['amount1']) || !is_numeric($params['amount1']) || (float) $params['amount1'] < 0) {
+                throw new ApiException('Invalid payment amount', 400);
+            }
+            $tradeNo = (string) ($params['item_number'] ?? '');
+            $callbackNo = (string) ($params['txn_id'] ?? '');
+            if ($tradeNo === '' || $callbackNo === '') {
+                throw new ApiException('Missing transaction identifiers', 400);
+            }
+
             return [
-                'trade_no' => $params['item_number'],
-                'callback_no' => $params['txn_id'],
-                'custom_result' => 'IPN OK'
+                'trade_no' => $tradeNo,
+                'callback_no' => $callbackNo,
+                'paid_amount' => (int) round((float) $params['amount1'] * 100),
+                'custom_result' => 'IPN OK',
             ];
         } else if ($status < 0) {
-            throw new ApiException('Payment Timed Out or Error');
+            throw new ApiException('Payment Timed Out or Error', 400);
         } else {
-            return 'IPN OK: pending';
+            return [
+                'ignored' => true,
+                'custom_result' => 'IPN OK: pending',
+            ];
         }
     }
 } 

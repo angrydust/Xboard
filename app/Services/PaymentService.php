@@ -68,6 +68,11 @@ class PaymentService
         throw new ApiException('payment method is unavailable');
     }
 
+    public function getPaymentId(): ?int
+    {
+        return isset($this->config['id']) ? (int) $this->config['id'] : null;
+    }
+
     public function notify($params)
     {
         // Forms may preview another plugin; callbacks must use the configured verifier.

@@ -80,16 +80,39 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     public function notify($params): array|bool
     {
-        $payload = trim(request()->getContent());
-        $headers = getallheaders();
-        $headerName = 'Btcpay-Sig';
-        $signraturHeader = isset($headers[$headerName]) ? $headers[$headerName] : '';
-        $json_param = json_decode($payload, true);
+        $webhookKey = trim((string) $this->getConfig('btcpay_webhook_key'));
+        if ($webhookKey === '') {
+            throw new ApiException('Webhook key is not configured', 500);
+        }
 
-        $computedSignature = "sha256=" . \hash_hmac('sha256', $payload, $this->getConfig('btcpay_webhook_key'));
+        $rawPayload = (string) request()->getContent();
+        $trimmedPayload = trim($rawPayload);
+        $signatureHeader = trim((string) request()->header('Btcpay-Sig', ''));
+        $json_param = json_decode($trimmedPayload, true);
+        if (!is_array($json_param)) {
+            throw new ApiException('Invalid webhook payload', 400);
+        }
 
-        if (!$this->hashEqual($signraturHeader, $computedSignature)) {
+        $rawSignature = "sha256=" . \hash_hmac('sha256', $rawPayload, $webhookKey);
+        $trimmedSignature = "sha256=" . \hash_hmac('sha256', $trimmedPayload, $webhookKey);
+
+        if (
+            $signatureHeader === ''
+            || (!$this->hashEqual($rawSignature, $signatureHeader) && !$this->hashEqual($trimmedSignature, $signatureHeader))
+        ) {
             throw new ApiException('HMAC signature does not match', 400);
+        }
+
+        if (($json_param['type'] ?? '') !== 'InvoiceSettled') {
+            return [
+                'ignored' => true,
+                'custom_result' => 'success',
+            ];
+        }
+
+        $invoiceId = (string) ($json_param['invoiceId'] ?? '');
+        if ($invoiceId === '' || !preg_match('/^[A-Za-z0-9_-]+$/', $invoiceId)) {
+            throw new ApiException('Invalid invoiceId', 400);
         }
 
         $context = stream_context_create(array(
@@ -99,15 +122,36 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             )
         ));
 
-        $invoiceDetail = file_get_contents($this->getConfig('btcpay_url') . 'api/v1/stores/' . $this->getConfig('btcpay_storeId') . '/invoices/' . $json_param['invoiceId'], false, $context);
-        $invoiceDetail = json_decode($invoiceDetail, true);
+        $invoiceRaw = @file_get_contents(
+            rtrim((string) $this->getConfig('btcpay_url'), '/') . '/api/v1/stores/' . rawurlencode((string) $this->getConfig('btcpay_storeId')) . '/invoices/' . rawurlencode($invoiceId),
+            false,
+            $context
+        );
+        $invoiceDetail = is_string($invoiceRaw) ? json_decode($invoiceRaw, true) : null;
+        if (!is_array($invoiceDetail)) {
+            throw new ApiException('Failed to fetch BTCPay invoice', 400);
+        }
 
-        $out_trade_no = $invoiceDetail['metadata']["orderId"];
-        $pay_trade_no = $json_param['invoiceId'];
-        
+        if (($invoiceDetail['status'] ?? '') !== 'Settled') {
+            return [
+                'ignored' => true,
+                'custom_result' => 'success',
+            ];
+        }
+
+        if (strtoupper((string) ($invoiceDetail['currency'] ?? '')) !== 'CNY' || !is_numeric($invoiceDetail['amount'] ?? null)) {
+            throw new ApiException('Invalid BTCPay invoice amount or currency', 400);
+        }
+
+        $out_trade_no = (string) ($invoiceDetail['metadata']['orderId'] ?? '');
+        if ($out_trade_no === '') {
+            throw new ApiException('Missing orderId in BTCPay invoice', 400);
+        }
+
         return [
             'trade_no' => $out_trade_no,
-            'callback_no' => $pay_trade_no
+            'callback_no' => $invoiceId,
+            'paid_amount' => (int) round((float) $invoiceDetail['amount'] * 100),
         ];
     }
 

@@ -87,7 +87,7 @@ class OrderService
                 'plan_id' => $plan->id,
                 'period' => $newPeriod,
                 'trade_no' => Helper::generateOrderNo(),
-                'total_amount' => (int) (optional($plan->prices)[$newPeriod] * 100),
+                'total_amount' => (int) round((optional($plan->prices)[$newPeriod] ?? 0) * 100),
             ]);
 
             $orderService = new self($order);
@@ -99,7 +99,7 @@ class OrderService
             $orderService->setVipDiscount($user);
             $orderService->setOrderType($user);
 
-            if ($user->balance && $order->total_amount > 0) {
+            if ($user->balance > 0 && $order->total_amount > 0) {
                 $orderService->handleUserBalance($user, $userService);
             }
 
@@ -195,13 +195,20 @@ class OrderService
             if (!(int) admin_setting('plan_change_enable', 1))
                 throw new ApiException('目前不允许更改订阅，请联系客服或提交工单操作');
             $order->type = Order::TYPE_UPGRADE;
-            if ((int) admin_setting('surplus_enable', 1))
+            if ((int) admin_setting('surplus_enable', 1)) {
                 $this->getSurplusValue($user, $order);
-            if ($order->surplus_amount >= $order->total_amount) {
-                $order->surplus_credit = (int) ($order->surplus_amount - $order->total_amount);
-                $order->total_amount = 0;
+            }
+            $surplusAmount = max(0, (int) ($order->surplus_amount ?? 0));
+            $orderTotal = max(0, (int) $order->total_amount);
+            if ($surplusAmount > 0) {
+                if ($surplusAmount >= $orderTotal) {
+                    $order->surplus_credit = (int) ($surplusAmount - $orderTotal);
+                    $order->total_amount = 0;
+                } else {
+                    $order->total_amount = (int) ($orderTotal - $surplusAmount);
+                }
             } else {
-                $order->total_amount = (int) ($order->total_amount - $order->surplus_amount);
+                $order->total_amount = $orderTotal;
             }
         } else if (($user->expired_at === null || $user->expired_at > time()) && $order->plan_id == $user->plan_id) { // 用户订阅未过期或按流量订阅 且购买订阅与当前订阅相同 === 续费
             $order->type = Order::TYPE_RENEWAL;
@@ -213,10 +220,13 @@ class OrderService
     public function setVipDiscount(User $user)
     {
         $order = $this->order;
+        $baseTotal = max(0, (int) $order->total_amount);
+        $discountAmount = max(0, (int) round((float) ($order->discount_amount ?? 0)));
         if ($user->discount) {
-            $order->discount_amount = $order->discount_amount + ($order->total_amount * ($user->discount / 100));
+            $discountAmount += (int) round($baseTotal * ($user->discount / 100));
         }
-        $order->total_amount = $order->total_amount - $order->discount_amount;
+        $order->discount_amount = min($baseTotal, $discountAmount);
+        $order->total_amount = max(0, $baseTotal - $order->discount_amount);
     }
 
     public function setInvite(User $user): void
