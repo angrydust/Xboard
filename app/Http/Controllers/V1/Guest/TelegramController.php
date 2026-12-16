@@ -24,8 +24,18 @@ class TelegramController extends Controller
 
     public function webhook(Request $request): void
     {
-        $expectedToken = md5(admin_setting('telegram_bot_token'));
-        if ($request->input('access_token') !== $expectedToken) {
+        if (!(bool) admin_setting('telegram_bot_enable', 0)) {
+            throw new ApiException('Telegram bot is disabled', 403);
+        }
+
+        $botToken = trim((string) admin_setting('telegram_bot_token', ''));
+        if ($botToken === '') {
+            throw new ApiException('Telegram bot token is not configured', 403);
+        }
+
+        $providedToken = $request->input('access_token');
+        $expectedToken = md5($botToken);
+        if (!is_string($providedToken) || !hash_equals($expectedToken, $providedToken)) {
             throw new ApiException('access_token is error', 401);
         }
 

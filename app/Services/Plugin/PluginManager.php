@@ -13,6 +13,8 @@ use Illuminate\Support\Str;
 
 class PluginManager
 {
+    private const PLUGIN_CODE_PATTERN = '/^[a-z0-9_]+$/';
+
     protected string $pluginPath;
     protected string $corePluginPath;
     protected array $loadedPlugins = [];
@@ -26,15 +28,68 @@ class PluginManager
     }
 
     /**
+     * Validate plugin code to prevent path traversal and arbitrary file inclusion.
+     */
+    protected function isValidPluginCode(string $pluginCode): bool
+    {
+        return preg_match(self::PLUGIN_CODE_PATTERN, $pluginCode) === 1;
+    }
+
+    /**
+     * @throws \InvalidArgumentException
+     */
+    protected function assertValidPluginCode(string $pluginCode): void
+    {
+        if (!$this->isValidPluginCode($pluginCode)) {
+            throw new \InvalidArgumentException('Invalid plugin code');
+        }
+    }
+
+    /**
+     * Validate ZIP entries against Zip Slip and symbolic links before extraction.
+     *
+     * @throws \Exception
+     */
+    protected function assertSafeZipArchive(\ZipArchive $zip): void
+    {
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $entryName = $zip->getNameIndex($i);
+            if (!is_string($entryName) || $entryName === '' || str_contains($entryName, "\0")) {
+                throw new \Exception('插件包包含非法文件路径');
+            }
+            $normalized = str_replace('\\', '/', $entryName);
+            if (
+                str_starts_with($normalized, '/')
+                || preg_match('/^[a-zA-Z]:/', $normalized) === 1
+                || in_array('..', explode('/', $normalized), true)
+            ) {
+                throw new \Exception('插件包包含不安全的目录穿越路径');
+            }
+            $opsys = 0;
+            $attr = 0;
+            if ($zip->getExternalAttributesIndex($i, $opsys, $attr) && $opsys === \ZipArchive::OPSYS_UNIX) {
+                $mode = ($attr >> 16) & 0170000;
+                if ($mode === 0120000) {
+                    throw new \Exception('插件包不允许包含符号链接');
+                }
+            }
+        }
+    }
+
+    /**
      * 获取插件的命名空间
      */
     public function getPluginNamespace(string $pluginCode): string
     {
+        $this->assertValidPluginCode($pluginCode);
         return 'Plugin\\' . Str::studly($pluginCode);
     }
 
     public function resolvePluginPath(string $pluginCode): ?string
     {
+        if (!$this->isValidPluginCode($pluginCode)) {
+            return null;
+        }
         $dirName = Str::studly($pluginCode);
         $corePath = $this->corePluginPath . '/' . $dirName;
         if (File::isDirectory($corePath)) {
@@ -49,17 +104,22 @@ class PluginManager
 
     public function getPluginPath(string $pluginCode): string
     {
+        $this->assertValidPluginCode($pluginCode);
         return $this->resolvePluginPath($pluginCode)
             ?? $this->pluginPath . '/' . Str::studly($pluginCode);
     }
 
     public function getUserPluginPath(string $pluginCode): string
     {
+        $this->assertValidPluginCode($pluginCode);
         return $this->pluginPath . '/' . Str::studly($pluginCode);
     }
 
     public function isCorePlugin(string $pluginCode): bool
     {
+        if (!$this->isValidPluginCode($pluginCode)) {
+            return false;
+        }
         $dirName = Str::studly($pluginCode);
         return File::isDirectory($this->corePluginPath . '/' . $dirName);
     }
@@ -295,6 +355,7 @@ class PluginManager
      */
     protected function publishAssets(string $pluginCode): void
     {
+        $this->assertValidPluginCode($pluginCode);
         $assetsPath = $this->getPluginPath($pluginCode) . '/resources/assets';
         if (File::exists($assetsPath)) {
             $publishPath = public_path('plugins/' . $pluginCode);
@@ -431,6 +492,8 @@ class PluginManager
      */
     public function delete(string $pluginCode): bool
     {
+        $this->assertValidPluginCode($pluginCode);
+
         if (Plugin::where('code', $pluginCode)->exists()) {
             $this->uninstall($pluginCode);
         }
@@ -535,61 +598,70 @@ class PluginManager
 
         $extractPath = $tmpPath . '/' . uniqid();
         $zip = new \ZipArchive();
+        $zipOpened = false;
 
         if ($zip->open($file->path()) !== true) {
             throw new \Exception('无法打开插件包文件');
         }
+        $zipOpened = true;
 
-        $zip->extractTo($extractPath);
-        $zip->close();
+        try {
+            $this->assertSafeZipArchive($zip);
+            $zip->extractTo($extractPath);
+            $zip->close();
+            $zipOpened = false;
 
-        $configFile = File::glob($extractPath . '/*/config.json');
-        if (empty($configFile)) {
-            $configFile = File::glob($extractPath . '/config.json');
-        }
-
-        if (empty($configFile)) {
-            File::deleteDirectory($extractPath);
-            throw new \Exception('插件包格式错误：缺少配置文件');
-        }
-
-        $pluginPath = dirname(reset($configFile));
-        $config = json_decode(File::get($pluginPath . '/config.json'), true);
-
-        if (!$this->validateConfig($config)) {
-            File::deleteDirectory($extractPath);
-            throw new \Exception('插件配置文件格式错误');
-        }
-
-        $targetPath = $this->getUserPluginPath($config['code']);
-        if (File::exists($targetPath)) {
-            $installedConfigPath = $targetPath . '/config.json';
-            if (!File::exists($installedConfigPath)) {
-                throw new \Exception('已安装插件缺少配置文件，无法判断是否可升级');
-            }
-            $installedConfig = json_decode(File::get($installedConfigPath), true);
-
-            $oldVersion = $installedConfig['version'] ?? null;
-            $newVersion = $config['version'] ?? null;
-            if (!$oldVersion || !$newVersion) {
-                throw new \Exception('插件缺少版本号，无法判断是否可升级');
-            }
-            if (version_compare($newVersion, $oldVersion, '<=')) {
-                throw new \Exception('上传插件版本不高于已安装版本，无法升级');
+            $configFile = File::glob($extractPath . '/*/config.json');
+            if (empty($configFile)) {
+                $configFile = File::glob($extractPath . '/config.json');
             }
 
-            File::deleteDirectory($targetPath);
+            if (empty($configFile)) {
+                throw new \Exception('插件包格式错误：缺少配置文件');
+            }
+
+            $pluginPath = dirname(reset($configFile));
+            $config = json_decode(File::get($pluginPath . '/config.json'), true);
+
+            if (!is_array($config) || !$this->validateConfig($config)) {
+                throw new \Exception('插件配置文件格式错误');
+            }
+
+            $targetPath = $this->getUserPluginPath($config['code']);
+            if (File::exists($targetPath)) {
+                $installedConfigPath = $targetPath . '/config.json';
+                if (!File::exists($installedConfigPath)) {
+                    throw new \Exception('已安装插件缺少配置文件，无法判断是否可升级');
+                }
+                $installedConfig = json_decode(File::get($installedConfigPath), true);
+
+                $oldVersion = $installedConfig['version'] ?? null;
+                $newVersion = $config['version'] ?? null;
+                if (!$oldVersion || !$newVersion) {
+                    throw new \Exception('插件缺少版本号，无法判断是否可升级');
+                }
+                if (version_compare($newVersion, $oldVersion, '<=')) {
+                    throw new \Exception('上传插件版本不高于已安装版本，无法升级');
+                }
+
+                File::deleteDirectory($targetPath);
+            }
+
+            File::copyDirectory($pluginPath, $targetPath);
+
+            if (Plugin::where('code', $config['code'])->exists()) {
+                return $this->update($config['code']);
+            }
+
+            return true;
+        } finally {
+            if ($zipOpened) {
+                $zip->close();
+            }
+            if (File::exists($extractPath)) {
+                File::deleteDirectory($extractPath);
+            }
         }
-
-        File::copyDirectory($pluginPath, $targetPath);
-        File::deleteDirectory($pluginPath);
-        File::deleteDirectory($extractPath);
-
-        if (Plugin::where('code', $config['code'])->exists()) {
-            return $this->update($config['code']);
-        }
-
-        return true;
     }
 
     /**

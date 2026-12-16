@@ -54,7 +54,7 @@ class ConfigSave extends FormRequest
         'server_ws_enable' => 'boolean',
         'server_ws_url' => 'nullable|url',
         // frontend
-        'frontend_theme' => '',
+        'frontend_theme' => ['nullable', 'string', 'regex:/^[a-zA-Z0-9_-]+$/'],
         'frontend_theme_sidebar' => 'nullable|in:dark,light',
         'frontend_theme_header' => 'nullable|in:dark,light',
         'frontend_theme_color' => 'nullable|in:default,darkblue,black,green',

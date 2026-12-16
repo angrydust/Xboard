@@ -16,10 +16,60 @@ class ThemeService
     private const CONFIG_FILE = 'config.json';
     private const SETTING_PREFIX = 'theme_';
     private const SYSTEM_THEMES = ['Xboard', 'v2board'];
+    private const THEME_NAME_PATTERN = '/^[a-zA-Z0-9_-]+$/';
 
     public function __construct()
     {
         $this->registerThemeViewPaths();
+    }
+
+    /**
+     * Validate theme identifier to prevent path traversal.
+     */
+    private function isValidThemeName(string $theme): bool
+    {
+        return preg_match(self::THEME_NAME_PATTERN, $theme) === 1;
+    }
+
+    /**
+     * @throws Exception
+     */
+    private function assertValidThemeName(string $theme): void
+    {
+        if (!$this->isValidThemeName($theme)) {
+            throw new Exception('Invalid theme name');
+        }
+    }
+
+    /**
+     * Validate ZIP archive entries against Zip Slip and symlinks before extraction.
+     *
+     * @throws Exception
+     */
+    private function assertSafeZipArchive(ZipArchive $zip): void
+    {
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $entryName = $zip->getNameIndex($i);
+            if (!is_string($entryName) || $entryName === '' || str_contains($entryName, "\0")) {
+                throw new Exception('Invalid archive entry');
+            }
+            $normalized = str_replace('\\', '/', $entryName);
+            if (
+                str_starts_with($normalized, '/')
+                || preg_match('/^[a-zA-Z]:/', $normalized) === 1
+                || in_array('..', explode('/', $normalized), true)
+            ) {
+                throw new Exception('Unsafe archive entry path detected');
+            }
+            $opsys = 0;
+            $attr = 0;
+            if ($zip->getExternalAttributesIndex($i, $opsys, $attr) && $opsys === ZipArchive::OPSYS_UNIX) {
+                $mode = ($attr >> 16) & 0170000;
+                if ($mode === 0120000) {
+                    throw new Exception('Symbolic links are not allowed in theme archives');
+                }
+            }
+        }
     }
 
     /**
@@ -103,12 +153,16 @@ class ThemeService
     public function upload(UploadedFile $file): bool
     {
         $zip = new ZipArchive;
+        $zipOpened = false;
         $tmpPath = storage_path('tmp/' . uniqid());
 
         try {
             if ($zip->open($file->path()) !== true) {
                 throw new Exception('Invalid theme package');
             }
+            $zipOpened = true;
+
+            $this->assertSafeZipArchive($zip);
 
             $configEntry = collect(range(0, $zip->numFiles - 1))
                 ->map(fn($i) => $zip->getNameIndex($i))
@@ -120,8 +174,12 @@ class ThemeService
 
             $zip->extractTo($tmpPath);
             $zip->close();
+            $zipOpened = false;
 
-            $sourcePath = $tmpPath . '/' . rtrim(dirname($configEntry), '.');
+            $configDir = dirname(str_replace('\\', '/', $configEntry));
+            $sourcePath = ($configDir === '.' || $configDir === '')
+                ? $tmpPath
+                : $tmpPath . '/' . ltrim($configDir, '/');
             $configFile = $sourcePath . '/' . self::CONFIG_FILE;
 
             if (!File::exists($configFile)) {
@@ -129,9 +187,11 @@ class ThemeService
             }
 
             $config = json_decode(File::get($configFile), true);
-            if (empty($config['name'])) {
+            if (!is_array($config) || empty($config['name']) || !is_string($config['name'])) {
                 throw new Exception('Theme name not configured');
             }
+
+            $this->assertValidThemeName($config['name']);
 
             if (in_array($config['name'], self::SYSTEM_THEMES)) {
                 throw new Exception('Cannot upload theme with same name as system theme');
@@ -175,6 +235,9 @@ class ThemeService
         } catch (Exception $e) {
             throw $e;
         } finally {
+            if ($zipOpened) {
+                $zip->close();
+            }
             if (File::exists($tmpPath)) {
                 File::deleteDirectory($tmpPath);
             }
@@ -193,6 +256,8 @@ class ThemeService
         $currentTheme = admin_setting('current_theme');
 
         try {
+            $this->assertValidThemeName($theme);
+
             $themePath = $this->getThemePath($theme);
             if (!$themePath) {
                 throw new Exception('Theme not found');
@@ -226,6 +291,8 @@ class ThemeService
     public function delete(string $theme): bool
     {
         try {
+            $this->assertValidThemeName($theme);
+
             if (in_array($theme, self::SYSTEM_THEMES)) {
                 throw new Exception('System theme cannot be deleted');
             }
@@ -263,6 +330,10 @@ class ThemeService
      */
     public function getThemePath(string $theme): ?string
     {
+        if (!$this->isValidThemeName($theme)) {
+            return null;
+        }
+
         $systemPath = base_path(self::SYSTEM_THEME_DIR . $theme);
         if (File::exists($systemPath)) {
             return $systemPath;
@@ -341,6 +412,10 @@ class ThemeService
     public function cleanupThemeFiles(string $theme): void
     {
         try {
+            if (!$this->isValidThemeName($theme)) {
+                return;
+            }
+
             $publicThemePath = public_path('theme/' . $theme);
             if (File::exists($publicThemePath)) {
                 File::deleteDirectory($publicThemePath);

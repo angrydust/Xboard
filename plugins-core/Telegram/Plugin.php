@@ -387,7 +387,7 @@ class Plugin extends AbstractPlugin
   public function handleTicketReply(object $msg, array $matches): void
   {
     $user = $this->getBoundUser($msg);
-    if (!$user) {
+    if (!$user || $user->banned || (!$user->is_admin && !$user->is_staff)) {
       return;
     }
 

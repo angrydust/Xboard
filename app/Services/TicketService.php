@@ -40,6 +40,10 @@ class TicketService
 
     public function replyByAdmin($ticketId, $message, $userId): void
     {
+        $operator = User::find($userId);
+        if (!$operator || $operator->banned || (!$operator->is_admin && !$operator->is_staff)) {
+            throw new ApiException('无权操作工单', 403);
+        }
         $ticket = Ticket::where('id', $ticketId)->first();
         if (!$ticket) {
             throw new ApiException('工单不存在');
@@ -91,6 +95,9 @@ class TicketService
     private function sendEmailNotify(Ticket $ticket, TicketMessage $ticketMessage)
     {
         $user = User::find($ticket->user_id);
+        if (!$user || empty($user->email)) {
+            return;
+        }
         $cacheKey = 'ticket_sendEmailNotify_' . $ticket->user_id;
         if (!Cache::get($cacheKey)) {
             Cache::put($cacheKey, 1, 1800);
@@ -101,7 +108,8 @@ class TicketService
                 'template_value' => [
                     'name' => admin_setting('app_name', 'XBoard'),
                     'url' => admin_setting('app_url'),
-                    'content' => "主题：{$ticket->subject}\r\n回复内容：{$ticketMessage->message}"
+                    'content' => "主题：{$ticket->subject}\r\n回复内容：{$ticketMessage->message}",
+                    'content_mode' => 'text',
                 ]
             ]);
         }
