@@ -272,64 +272,112 @@ class OrderService
     {
         if ($user->expired_at === NULL) {
             $lastOneTimeOrder = Order::where('user_id', $user->id)
+                ->where('plan_id', $user->plan_id)
                 ->where('period', Plan::PERIOD_ONETIME)
                 ->where('status', Order::STATUS_COMPLETED)
                 ->orderBy('id', 'DESC')
                 ->first();
-            if (!$lastOneTimeOrder)
+            if (!$lastOneTimeOrder) {
                 return;
+            }
             $nowUserTraffic = Helper::transferToGB($user->transfer_enable);
-            if (!$nowUserTraffic)
+            if (!$nowUserTraffic) {
                 return;
-            $paidTotalAmount = ($lastOneTimeOrder->total_amount + $lastOneTimeOrder->balance_amount);
-            if (!$paidTotalAmount)
+            }
+
+            // 如果在一次性套餐之后购买过流量重置包，剩余流量由重置包提供，仅按最新重置包实付金额折抵
+            $lastResetOrder = Order::where('user_id', $user->id)
+                ->where('plan_id', $user->plan_id)
+                ->where('period', Plan::PERIOD_RESET_TRAFFIC)
+                ->where('status', Order::STATUS_COMPLETED)
+                ->where('id', '>', $lastOneTimeOrder->id)
+                ->orderBy('id', 'DESC')
+                ->first();
+
+            $baseOrder = $lastResetOrder ?? $lastOneTimeOrder;
+            $paidTotalAmount = (int) (($baseOrder->total_amount ?? 0) + ($baseOrder->balance_amount ?? 0));
+            if ($paidTotalAmount <= 0) {
                 return;
+            }
             $trafficUnitPrice = $paidTotalAmount / $nowUserTraffic;
             $notUsedTraffic = $nowUserTraffic - Helper::transferToGB($user->u + $user->d);
             $result = $trafficUnitPrice * $notUsedTraffic;
             $order->surplus_amount = (int) ($result > 0 ? $result : 0);
             $order->surplus_order_ids = Order::where('user_id', $user->id)
-                ->where('period', '!=', Plan::PERIOD_RESET_TRAFFIC)
+                ->where('plan_id', $user->plan_id)
                 ->where('status', Order::STATUS_COMPLETED)
+                ->where('id', '>=', $lastOneTimeOrder->id)
                 ->pluck('id')
                 ->all();
         } else {
-            $orders = Order::query()
-                ->where('user_id', $user->id)
-                ->whereNotIn('period', [Plan::PERIOD_RESET_TRAFFIC, Plan::PERIOD_ONETIME])
-                ->where('status', Order::STATUS_COMPLETED)
-                ->get();
-
-            if ($orders->isEmpty()) {
+            $nowTimestamp = time();
+            if ($user->expired_at <= $nowTimestamp) {
                 $order->surplus_amount = 0;
                 $order->surplus_order_ids = [];
                 return;
             }
 
-            $orderAmountSum = $orders->sum(fn($item) => $item->total_amount + $item->balance_amount + $item->surplus_amount - $item->surplus_credit);
-            $orderMonthSum = $orders->sum(fn($item) => self::STR_TO_TIME[PlanService::getPeriodKey($item->period)] ?? 0);
-            $firstOrderAt = $orders->min('created_at');
-            $expiredAt = Carbon::createFromTimestamp($firstOrderAt)->addMonths($orderMonthSum);
+            $allOrders = Order::query()
+                ->where('user_id', $user->id)
+                ->where('plan_id', $user->plan_id)
+                ->whereNotIn('period', [Plan::PERIOD_RESET_TRAFFIC, Plan::PERIOD_ONETIME])
+                ->where('status', Order::STATUS_COMPLETED)
+                ->orderBy('id', 'ASC')
+                ->get();
 
-            $now = now();
-            $totalSeconds = $expiredAt->timestamp - $firstOrderAt;
-            $remainSeconds = max(0, $expiredAt->timestamp - $now->timestamp);
-            $cycleRatio = $totalSeconds > 0 ? $remainSeconds / $totalSeconds : 0;
+            if ($allOrders->isEmpty()) {
+                $order->surplus_amount = 0;
+                $order->surplus_order_ids = [];
+                return;
+            }
+
+            // 仅纳入当前连续有效订阅期内的订单，排除历史上已过期的旧订单
+            $activeOrders = collect();
+            $chainStart = null;
+            $chainEnd = null;
+            foreach ($allOrders as $item) {
+                $months = self::STR_TO_TIME[PlanService::getPeriodKey($item->period)] ?? 0;
+                if ($months <= 0) {
+                    continue;
+                }
+                $createdAt = (int) $item->created_at;
+                if ($chainEnd === null || $createdAt > $chainEnd) {
+                    $activeOrders = collect([$item]);
+                    $chainStart = $createdAt;
+                    $chainEnd = Carbon::createFromTimestamp($createdAt)->addMonths($months)->timestamp;
+                } else {
+                    $activeOrders->push($item);
+                    $chainEnd = Carbon::createFromTimestamp($chainEnd)->addMonths($months)->timestamp;
+                }
+            }
+
+            if ($activeOrders->isEmpty() || $chainStart === null || $chainEnd === null || $chainEnd <= $nowTimestamp) {
+                $order->surplus_amount = 0;
+                $order->surplus_order_ids = [];
+                return;
+            }
+
+            $orderAmountSum = $activeOrders->sum(fn($item) => ($item->total_amount ?? 0) + ($item->balance_amount ?? 0) + ($item->surplus_amount ?? 0) - ($item->surplus_credit ?? 0));
+            $orderMonthSum = $activeOrders->sum(fn($item) => self::STR_TO_TIME[PlanService::getPeriodKey($item->period)] ?? 0);
+
+            $effectiveEnd = min($chainEnd, (int) $user->expired_at);
+            $totalSeconds = $chainEnd - $chainStart;
+            $remainSeconds = max(0, $effectiveEnd - $nowTimestamp);
+            $cycleRatio = $totalSeconds > 0 ? min(1, $remainSeconds / $totalSeconds) : 0;
 
             $plan = Plan::find($user->plan_id);
-            $totalTraffic = $plan?->transfer_enable * $orderMonthSum;
+            $totalTraffic = ($plan?->transfer_enable ?? 0) * $orderMonthSum;
             $usedTraffic = Helper::transferToGB($user->u + $user->d);
             $remainTraffic = max(0, $totalTraffic - $usedTraffic);
-            $trafficRatio = $totalTraffic > 0 ? $remainTraffic / $totalTraffic : 0;
+            $trafficRatio = $totalTraffic > 0 ? min(1, $remainTraffic / $totalTraffic) : 0;
 
             $ratio = $cycleRatio;
             if (admin_setting('change_order_event_id', 0) == 1) {
                 $ratio = min($cycleRatio, $trafficRatio);
             }
 
-
             $order->surplus_amount = (int) max(0, $orderAmountSum * $ratio);
-            $order->surplus_order_ids = $orders->pluck('id')->all();
+            $order->surplus_order_ids = $activeOrders->pluck('id')->all();
         }
     }
 

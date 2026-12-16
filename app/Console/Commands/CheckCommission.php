@@ -60,12 +60,34 @@ class CheckCommission extends Command
 
     public function autoPayCommission()
     {
-        $orders = Order::where('commission_status', 1)
-            ->where('invite_user_id', '!=', NULL)
-            ->get();
-        foreach ($orders as $order) {
-            try{
+        $orderIds = Order::where('commission_status', 1)
+            ->where('status', Order::STATUS_COMPLETED)
+            ->whereNotNull('invite_user_id')
+            ->pluck('id');
+
+        foreach ($orderIds as $orderId) {
+            try {
                 DB::beginTransaction();
+                $order = Order::whereKey($orderId)
+                    ->where('commission_status', 1)
+                    ->where('status', Order::STATUS_COMPLETED)
+                    ->whereNotNull('invite_user_id')
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$order) {
+                    DB::rollBack();
+                    continue;
+                }
+
+                // 防止重复发放佣金
+                if (CommissionLog::where('trade_no', $order->trade_no)->exists()) {
+                    $order->commission_status = 2;
+                    $order->save();
+                    DB::commit();
+                    continue;
+                }
+
                 if (!$this->payHandle($order->invite_user_id, $order)) {
                     DB::rollBack();
                     continue;
@@ -76,7 +98,7 @@ class CheckCommission extends Command
                     continue;
                 }
                 DB::commit();
-            } catch (\Exception $e){
+            } catch (\Exception $e) {
                 DB::rollBack();
                 throw $e;
             }
@@ -97,31 +119,42 @@ class CheckCommission extends Command
                 0 => 100
             ];
         }
+        $visited = [(int) $order->user_id];
         for ($l = 0; $l < $level; $l++) {
-            $inviter = User::find($inviteUserId);
-            if (!$inviter) continue;
-            if (!isset($commissionShareLevels[$l])) continue;
-            $commissionBalance = $order->commission_balance * ($commissionShareLevels[$l] / 100);
-            if (!$commissionBalance) continue;
+            if (!$inviteUserId || in_array((int) $inviteUserId, $visited, true)) {
+                break;
+            }
+            $inviter = User::whereKey($inviteUserId)->lockForUpdate()->first();
+            if (!$inviter) {
+                break;
+            }
+            $visited[] = (int) $inviter->id;
+            $nextInviteUserId = $inviter->invite_user_id;
+
+            if (!isset($commissionShareLevels[$l])) {
+                $inviteUserId = $nextInviteUserId;
+                continue;
+            }
+            $commissionBalance = (int) round($order->commission_balance * ($commissionShareLevels[$l] / 100));
+            if ($commissionBalance <= 0) {
+                $inviteUserId = $nextInviteUserId;
+                continue;
+            }
             if ((int)admin_setting('withdraw_close_enable', 0)) {
                 $inviter->increment('balance', $commissionBalance);
             } else {
                 $inviter->increment('commission_balance', $commissionBalance);
             }
-            if (!$inviter->save()) {
-                DB::rollBack();
-                return false;
-            }
             CommissionLog::create([
-                'invite_user_id' => $inviteUserId,
+                'invite_user_id' => $inviter->id,
                 'user_id' => $order->user_id,
                 'trade_no' => $order->trade_no,
                 'order_amount' => $order->total_amount,
                 'get_amount' => $commissionBalance
             ]);
-            $inviteUserId = $inviter->invite_user_id;
             // update order actual commission balance
-            $order->actual_commission_balance = $order->actual_commission_balance + $commissionBalance;
+            $order->actual_commission_balance = ($order->actual_commission_balance ?? 0) + $commissionBalance;
+            $inviteUserId = $nextInviteUserId;
         }
         return true;
     }

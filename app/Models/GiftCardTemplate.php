@@ -201,11 +201,20 @@ class GiftCardTemplate extends Model
 
             if (isset($festivalConfig['start_time']) && isset($festivalConfig['end_time'])) {
                 if ($now >= $festivalConfig['start_time'] && $now <= $festivalConfig['end_time']) {
-                    $bonus = data_get($festivalConfig, 'festival_bonus', 1.0);
+                    $bonus = (float) data_get($festivalConfig, 'festival_bonus', 1.0);
                     if ($bonus > 1.0) {
+                        $scalableIntKeys = [
+                            'balance',
+                            'transfer_enable',
+                            'device_limit',
+                            'expire_days',
+                            'plan_validity_days',
+                        ];
                         foreach ($actualRewards as $key => &$value) {
-                            if (is_numeric($value)) {
-                                $value = intval($value * $bonus);
+                            if (in_array($key, $scalableIntKeys, true) && is_numeric($value)) {
+                                $value = (int) round((float) $value * $bonus);
+                            } elseif ($key === 'invite_reward_rate' && is_numeric($value)) {
+                                $value = round((float) $value * $bonus, 4);
                             }
                         }
                         unset($value); // 解除引用

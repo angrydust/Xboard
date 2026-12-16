@@ -13,6 +13,7 @@ use App\Services\TicketService;
 use App\Utils\Dict;
 use Illuminate\Http\Request;
 use App\Services\Plugin\HookManager;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class TicketController extends Controller
@@ -22,11 +23,11 @@ class TicketController extends Controller
         if ($request->input('id')) {
             $ticket = Ticket::where('id', $request->input('id'))
                 ->where('user_id', $request->user()->id)
-                ->first()
-                ->load('message');
+                ->first();
             if (!$ticket) {
                 return $this->fail([400, __('Ticket does not exist')]);
             }
+            $ticket->load('message');
             $ticket['message'] = TicketMessage::where('ticket_id', $ticket->id)->get();
             $ticket['message']->each(function ($message) use ($ticket) {
                 $message['is_me'] = ($message['user_id'] == $ticket->user_id);
@@ -126,28 +127,44 @@ class TicketController extends Controller
         ) {
             return $this->fail([422, __('Unsupported withdrawal method')]);
         }
-        $user = User::find($request->user()->id);
-        $limit = admin_setting('commission_withdraw_limit', 100);
-        if ($limit > ($user->commission_balance / 100)) {
-            return $this->fail([422, __('The current required minimum withdrawal commission is :limit', ['limit' => $limit])]);
-        }
-        try {
-            $ticketService = new TicketService();
+        $limit = (float) admin_setting('commission_withdraw_limit', 100);
+        $limitInCents = (int) round($limit * 100);
+        $ticketService = new TicketService();
+
+        $ticket = DB::transaction(function () use ($request, $limit, $limitInCents, $ticketService) {
+            $user = User::whereKey($request->user()->id)->lockForUpdate()->first();
+            if (!$user) {
+                throw new \App\Exceptions\ApiException(__('The user does not exist'));
+            }
+            $withdrawAmount = (int) $user->commission_balance;
+            if ($withdrawAmount <= 0 || $withdrawAmount < $limitInCents) {
+                throw new \App\Exceptions\ApiException(__('The current required minimum withdrawal commission is :limit', ['limit' => $limit]), 422);
+            }
+
             $subject = __('[Commission Withdrawal Request] This ticket is opened by the system');
             $message = sprintf(
-                "%s\r\n%s",
+                "%s\r\n%s\r\n%s",
                 __('Withdrawal method') . "：" . $request->input('withdraw_method'),
-                __('Withdrawal account') . "：" . $request->input('withdraw_account')
+                __('Withdrawal account') . "：" . $request->input('withdraw_account'),
+                __('Withdrawal amount') . "：" . number_format($withdrawAmount / 100, 2, '.', '')
             );
+
             $ticket = $ticketService->createTicket(
-                $request->user()->id,
+                $user->id,
                 $subject,
                 2,
                 $message
             );
-        } catch (\Exception $e) {
-            throw $e;
-        }
+
+            // 预扣提现佣金余额，防止在工单处理期间同时划转消费造成双花
+            $user->commission_balance = 0;
+            if (!$user->save()) {
+                throw new \App\Exceptions\ApiException(__('Withdrawal failed'));
+            }
+
+            return $ticket;
+        });
+
         HookManager::call('ticket.create.after', $ticket);
         return $this->success(true);
     }

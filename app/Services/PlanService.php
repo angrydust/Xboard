@@ -76,7 +76,7 @@ class PlanService
         $periodKey = self::getPeriodKey($period);
         $price = $this->plan->prices[$periodKey] ?? null;
 
-        if ($price === null) {
+        if ($price === null || !is_numeric($price) || (float) $price <= 0) {
             throw new ApiException(__('This payment period cannot be purchased, please choose another period'));
         }
 
@@ -149,7 +149,10 @@ class PlanService
 
     protected function validatePlanAvailability(User $user): void
     {
-        if ((!$this->plan->show && !$this->plan->renew) || (!$this->plan->show && $user->plan_id !== $this->plan->id)) {
+        if (
+            (!$this->plan->show && !$this->plan->renew)
+            || ((!$this->plan->show || !$this->plan->sell) && $user->plan_id !== $this->plan->id)
+        ) {
             throw new ApiException(__('This subscription has been sold out, please choose another subscription'));
         }
 

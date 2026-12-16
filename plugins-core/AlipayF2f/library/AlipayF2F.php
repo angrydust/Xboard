@@ -23,6 +23,9 @@ class AlipayF2F
         if (is_string($data)) {
             parse_str($data, $data);
         }
+        if (!is_array($data) || empty($data['sign']) || !is_string($data['sign']) || empty($this->alipayPublicKey)) {
+            return false;
+        }
         $sign = $data['sign'];
         unset($data['sign']);
         unset($data['sign_type']);
@@ -31,12 +34,15 @@ class AlipayF2F
         $res = "-----BEGIN PUBLIC KEY-----\n" .
             wordwrap($this->alipayPublicKey, 64, "\n", true) .
             "\n-----END PUBLIC KEY-----";
-        if ("RSA2" == $this->signType) {
-            $result = (openssl_verify($data, base64_decode($sign), $res, OPENSSL_ALGO_SHA256) === 1);
-        } else {
-            $result = (openssl_verify($data, base64_decode($sign), $res) === 1);
+        $publicKey = openssl_pkey_get_public($res);
+        if ($publicKey === false) {
+            return false;
         }
-        openssl_free_key(openssl_get_publickey($res));
+        if ("RSA2" == $this->signType) {
+            $result = (openssl_verify($data, base64_decode($sign), $publicKey, OPENSSL_ALGO_SHA256) === 1);
+        } else {
+            $result = (openssl_verify($data, base64_decode($sign), $publicKey) === 1);
+        }
         return $result;
     }
 

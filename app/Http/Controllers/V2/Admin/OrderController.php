@@ -236,6 +236,9 @@ class OrderController extends Controller
         if (!$order) {
             return $this->fail([400202, '订单不存在']);
         }
+        if ((int) $order->commission_status === 2 && isset($params['commission_status']) && (int) $params['commission_status'] !== 2) {
+            return $this->fail([400, '已发放佣金的订单不可修改佣金状态']);
+        }
 
         try {
             $order->update($params);

@@ -73,7 +73,6 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
         $curl = new Curl();
         $curl->setUserAgent('MGate');
-        $curl->setOpt(CURLOPT_SSL_VERIFYPEER, 0);
         $curl->post($this->getConfig('mgate_url') . '/v1/gateway/fetch', http_build_query($params));
         $result = $curl->response;
 
@@ -121,6 +120,15 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             return false;
         }
 
+        $expectedAppId = (string) $this->getConfig('mgate_app_id');
+        if ($expectedAppId !== '' && isset($params['app_id']) && !hash_equals($expectedAppId, (string) $params['app_id'])) {
+            return false;
+        }
+
+        if (isset($params['status']) && !in_array(strtolower((string) $params['status']), ['paid', 'success', 'completed', '1', '2'], true)) {
+            return false;
+        }
+
         $sign = $params['sign'];
         unset($params['sign']);
         ksort($params);
@@ -131,9 +139,13 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             return false;
         }
 
-        return [
+        $result = [
             'trade_no' => $params['out_trade_no'],
             'callback_no' => $params['trade_no']
         ];
+        if (isset($params['total_amount']) && is_numeric($params['total_amount'])) {
+            $result['paid_amount'] = (int) $params['total_amount'];
+        }
+        return $result;
     }
 }

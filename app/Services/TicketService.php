@@ -58,10 +58,13 @@ class TicketService
 
     public function createTicket($userId, $subject, $level, $message)
     {
-        try {
-            DB::beginTransaction();
-            if (Ticket::where('status', 0)->where('user_id', $userId)->lockForUpdate()->first()) {
-                DB::rollBack();
+        return DB::transaction(function () use ($userId, $subject, $level, $message) {
+            // 锁定用户行以串行化同一用户的并发建单请求（防止对空结果集 lockForUpdate 失效）
+            $user = User::whereKey($userId)->lockForUpdate()->first();
+            if (!$user) {
+                throw new ApiException('用户不存在');
+            }
+            if (Ticket::where('status', 0)->where('user_id', $userId)->exists()) {
                 throw new ApiException('存在未关闭的工单');
             }
             $ticket = Ticket::create([
@@ -80,15 +83,10 @@ class TicketService
                 'message' => $message
             ]);
             if (!$ticketMessage) {
-                DB::rollBack();
                 throw new ApiException('工单消息创建失败');
             }
-            DB::commit();
             return $ticket;
-        } catch (\Exception $e) {
-            DB::rollBack();
-            throw $e;
-        }
+        });
     }
 
     // 半小时内不再重复通知

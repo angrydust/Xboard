@@ -97,10 +97,31 @@ class PlanSave extends FormRequest
      */
     protected function passedValidation(): void
     {
-        // 清理和格式化价格数据
-        $prices = $this->input('prices', []);
-        $cleanedPrices = [];
+        $cleanedPrices = $this->cleanPrices($this->input('prices', []));
 
+        // 更新请求中的价格数据
+        $this->merge(['prices' => $cleanedPrices]);
+    }
+
+    public function validated($key = null, $default = null)
+    {
+        $validated = parent::validated($key, $default);
+        if ($key === null && is_array($validated) && array_key_exists('prices', $validated)) {
+            $validated['prices'] = $this->cleanPrices($validated['prices'] ?? []);
+        } elseif ($key === 'prices') {
+            return $this->cleanPrices(is_array($validated) ? $validated : []);
+        }
+
+        return $validated;
+    }
+
+    private function cleanPrices(mixed $prices): array
+    {
+        if (!is_array($prices)) {
+            return [];
+        }
+
+        $cleanedPrices = [];
         foreach ($prices as $period => $price) {
             // 只保留有效的正数价格
             if ($price !== null && $price !== '' && is_numeric($price)) {
@@ -112,8 +133,7 @@ class PlanSave extends FormRequest
             }
         }
 
-        // 更新请求中的价格数据
-        $this->merge(['prices' => $cleanedPrices]);
+        return $cleanedPrices;
     }
 
     /**

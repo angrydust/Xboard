@@ -81,19 +81,34 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     public function notify($params): array|bool
     {
-        if ($params['trade_status'] !== 'TRADE_SUCCESS')
+        if (!is_array($params)) {
             return false;
+        }
+        if (($params['trade_status'] ?? null) !== 'TRADE_SUCCESS') {
+            return false;
+        }
+
+        $expectedAppId = (string) $this->getConfig('app_id');
+        $incomingAppId = (string) ($params['app_id'] ?? '');
+        if ($expectedAppId === '' || $incomingAppId === '' || !hash_equals($expectedAppId, $incomingAppId)) {
+            return false;
+        }
+
+        if (empty($params['out_trade_no']) || empty($params['trade_no']) || !isset($params['total_amount']) || !is_numeric($params['total_amount'])) {
+            return false;
+        }
 
         $gateway = new AlipayF2F();
-        $gateway->setAppId($this->getConfig('app_id'));
+        $gateway->setAppId($expectedAppId);
         $gateway->setPrivateKey($this->getConfig('private_key'));
         $gateway->setAlipayPublicKey($this->getConfig('public_key'));
 
         try {
             if ($gateway->verify($params)) {
                 return [
-                    'trade_no' => $params['out_trade_no'],
-                    'callback_no' => $params['trade_no']
+                    'trade_no' => (string) $params['out_trade_no'],
+                    'callback_no' => (string) $params['trade_no'],
+                    'paid_amount' => (int) round((float) $params['total_amount'] * 100),
                 ];
             } else {
                 return false;
