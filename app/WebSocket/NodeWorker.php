@@ -124,7 +124,7 @@ class NodeWorker
     public function onConnect(TcpConnection $conn): void
     {
         $conn->authTimer = Timer::add(self::AUTH_TIMEOUT, function () use ($conn) {
-            if (empty($conn->nodeId) && empty($conn->machineNodeIds)) {
+            if (empty($conn->nodeId) && empty($conn->machineId) && empty($conn->machineNodeIds)) {
                 $conn->close(json_encode([
                     'event' => 'error',
                     'data' => ['message' => 'auth timeout'],
@@ -161,10 +161,10 @@ class NodeWorker
      */
     private function authenticateNode(TcpConnection $conn, array $params): void
     {
-        $token = $params['token'] ?? '';
-        $nodeId = (int) ($params['node_id'] ?? 0);
+        $token = is_string($params['token'] ?? null) ? $params['token'] : '';
+        $rawNodeId = is_scalar($params['node_id'] ?? null) ? trim((string) $params['node_id']) : '';
 
-        $serverToken = admin_setting('server_token', '');
+        $serverToken = (string) admin_setting('server_token', '');
         if ($token === '' || $serverToken === '' || !hash_equals($serverToken, $token)) {
             $conn->close(json_encode([
                 'event' => 'error',
@@ -173,7 +173,7 @@ class NodeWorker
             return;
         }
 
-        $node = ServerService::getServer($nodeId, null);
+        $node = $rawNodeId !== '' ? ServerService::getServer($rawNodeId, null) : null;
         if (!$node) {
             $conn->close(json_encode([
                 'event' => 'error',
@@ -182,20 +182,21 @@ class NodeWorker
             return;
         }
 
-        $conn->nodeId = $nodeId;
-        NodeRegistry::add($nodeId, $conn);
-        Cache::put("node_ws_alive:{$nodeId}", true, 86400);
+        $realNodeId = (int) $node->id;
+        $conn->nodeId = $realNodeId;
+        NodeRegistry::add($realNodeId, $conn);
+        Cache::put("node_ws_alive:{$realNodeId}", true, 86400);
 
-        app(DeviceStateService::class)->clearAllNodeDevices($nodeId);
+        app(DeviceStateService::class)->clearAllNodeDevices($realNodeId);
 
-        Log::debug("[WS] Node#{$nodeId} connected", [
+        Log::debug("[WS] Node#{$realNodeId} connected", [
             'remote' => $conn->getRemoteIp(),
             'total' => NodeRegistry::count(),
         ]);
 
         $conn->send(json_encode([
             'event' => 'auth.success',
-            'data' => ['node_id' => $nodeId],
+            'data' => ['node_id' => $realNodeId],
         ]));
 
         NodeEventHandlers::pushFullSync($conn, $node);
@@ -206,14 +207,14 @@ class NodeWorker
      */
     private function authenticateMachine(TcpConnection $conn, array $params): void
     {
-        $machineId = (int) ($params['machine_id'] ?? 0);
-        $token = $params['token'] ?? '';
+        $machineId = is_scalar($params['machine_id'] ?? null) ? (int) $params['machine_id'] : 0;
+        $token = is_string($params['token'] ?? null) ? $params['token'] : '';
 
-        $machine = ServerMachine::where('id', $machineId)
-            ->where('token', $token)
-            ->first();
+        $machine = ($machineId > 0 && $token !== '')
+            ? ServerMachine::where('id', $machineId)->first()
+            : null;
 
-        if (!$machine || !$machine->is_active) {
+        if (!$machine || !$machine->is_active || !is_string($machine->token) || !hash_equals($machine->token, $token)) {
             $conn->close(json_encode([
                 'event' => 'error',
                 'data' => ['message' => 'invalid machine credentials'],
@@ -301,16 +302,15 @@ class NodeWorker
     {
         $service = app(DeviceStateService::class);
 
-        // 机器模式：清理所有关联节点
-        if (!empty($conn->machineNodeIds)) {
+        // 机器模式：清理该机器及其当前仍由本连接持有的节点
+        if (!empty($conn->machineId) || !empty($conn->machineNodeIds)) {
             $machineId = $conn->machineId ?? 'unknown';
-            foreach ($conn->machineNodeIds as $nodeId) {
-                NodeRegistry::remove($nodeId, $conn);
-                Cache::forget("node_ws_alive:{$nodeId}");
-
-                $affectedUserIds = $service->clearAllNodeDevices($nodeId);
-                foreach ($affectedUserIds as $userId) {
-                    $service->notifyUpdate($userId);
+            $nodeIds = $conn->machineNodeIds ?? [];
+            foreach ($nodeIds as $nodeId) {
+                $nodeId = (int) $nodeId;
+                if (NodeRegistry::remove($nodeId, $conn)) {
+                    Cache::forget("node_ws_alive:{$nodeId}");
+                    $service->clearAllNodeDevices($nodeId);
                 }
             }
 
@@ -319,7 +319,7 @@ class NodeWorker
             }
 
             Log::debug("[WS] Machine#{$machineId} disconnected", [
-                'nodes' => $conn->machineNodeIds,
+                'nodes' => $nodeIds,
                 'total' => NodeRegistry::count(),
                 'machines' => NodeRegistry::machineCount(),
             ]);
@@ -328,13 +328,11 @@ class NodeWorker
 
         // 旧模式：单节点
         if (!empty($conn->nodeId)) {
-            $nodeId = $conn->nodeId;
-            NodeRegistry::remove($nodeId, $conn);
-            Cache::forget("node_ws_alive:{$nodeId}");
-
-            $affectedUserIds = $service->clearAllNodeDevices($nodeId);
-            foreach ($affectedUserIds as $userId) {
-                $service->notifyUpdate($userId);
+            $nodeId = (int) $conn->nodeId;
+            $affectedUserIds = [];
+            if (NodeRegistry::remove($nodeId, $conn)) {
+                Cache::forget("node_ws_alive:{$nodeId}");
+                $affectedUserIds = $service->clearAllNodeDevices($nodeId);
             }
 
             Log::debug("[WS] Node#{$nodeId} disconnected", [
@@ -377,15 +375,33 @@ class NodeWorker
             // Machine-level events (e.g., sync.nodes)
             $machineId = $payload['machine_id'] ?? null;
             if ($machineId && $event) {
+                $membershipDiff = ['added' => [], 'removed' => []];
                 // Update server-side registry when node membership changes
                 if ($event === 'sync.nodes') {
                     $nodeIds = array_map('intval', array_column($data['nodes'] ?? [], 'id'));
-                    NodeRegistry::refreshMachineNodes((int) $machineId, $nodeIds);
+                    $membershipDiff = NodeRegistry::refreshMachineNodes((int) $machineId, $nodeIds);
                 }
 
                 $sent = NodeRegistry::sendMachine((int) $machineId, $event, $data);
                 if ($sent) {
                     Log::debug("[WS] Pushed {$event} to machine#{$machineId}");
+                }
+
+                if ($event === 'sync.nodes') {
+                    $deviceService = app(DeviceStateService::class);
+                    foreach ($membershipDiff['removed'] as $removedId) {
+                        Cache::forget("node_ws_alive:{$removedId}");
+                        $deviceService->clearAllNodeDevices($removedId);
+                    }
+                    $machineConn = NodeRegistry::getMachine((int) $machineId);
+                    if ($machineConn && !empty($membershipDiff['added'])) {
+                        $addedServers = Server::whereIn('id', $membershipDiff['added'])->get();
+                        foreach ($addedServers as $server) {
+                            Cache::put("node_ws_alive:{$server->id}", true, 86400);
+                            $deviceService->clearAllNodeDevices((int) $server->id);
+                            NodeEventHandlers::pushFullSync($machineConn, $server);
+                        }
+                    }
                 }
                 return;
             }

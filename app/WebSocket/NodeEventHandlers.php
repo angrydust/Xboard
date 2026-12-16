@@ -73,8 +73,31 @@ class NodeEventHandlers
             $service->setDevices($userId, $nodeId, $ips);
         }
 
-        // Mark for push
-        Redis::sadd('device:push_pending_nodes', $nodeId);
+        // Mark this node and all connected peer nodes sharing any group for device state push
+        $peerNodeIds = [$nodeId];
+        $node = Server::find($nodeId);
+        if ($node && !empty($node->group_ids)) {
+            $groupIds = array_map('strval', (array) $node->group_ids);
+            $candidateIds = Server::query()
+                ->where(function ($q) use ($groupIds) {
+                    foreach ($groupIds as $gid) {
+                        $q->orWhereJsonContains('group_ids', $gid);
+                    }
+                })
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+
+            $connectedLookup = array_flip(NodeRegistry::getConnectedNodeIds());
+            foreach ($candidateIds as $candidateId) {
+                if (isset($connectedLookup[$candidateId])) {
+                    $peerNodeIds[] = $candidateId;
+                }
+            }
+        }
+
+        $peerNodeIds = array_values(array_unique($peerNodeIds));
+        Redis::sadd('device:push_pending_nodes', ...$peerNodeIds);
 
         Log::debug("[WS] Node#{$nodeId} synced " . count($newDevices) . " users, removed " . count($removedUsers));
     }

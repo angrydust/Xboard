@@ -113,7 +113,7 @@ class TrafficResetService
    */
   private function getNextMonthFirstDay(Carbon $from): Carbon
   {
-    return $from->copy()->addMonth()->startOfMonth();
+    return $from->copy()->startOfMonth()->addMonth();
   }
 
   /**
@@ -127,26 +127,23 @@ class TrafficResetService
    */
   private function getNextMonthlyReset(User $user, Carbon $from): Carbon
   {
-    $expiredAt = Carbon::createFromTimestamp($user->expired_at, config('app.timezone'));
+    $tz = config('app.timezone');
+    $expiredAt = Carbon::createFromTimestamp($user->expired_at, $tz);
     $resetDay = $expiredAt->day;
     $resetTime = [$expiredAt->hour, $expiredAt->minute, $expiredAt->second];
-    
-    $currentMonthTarget = $from->copy()->day($resetDay)->setTime(...$resetTime);
+
+    $currentMonthBase = Carbon::create($from->year, $from->month, 1, 0, 0, 0, $tz);
+    $currentMonthTarget = $currentMonthBase->copy()
+      ->day(min($resetDay, $currentMonthBase->daysInMonth))
+      ->setTime(...$resetTime);
     if ($currentMonthTarget->timestamp > $from->timestamp) {
       return $currentMonthTarget;
     }
-    
-    $nextMonthTarget = $from->copy()->startOfMonth()->addMonths(1)->day($resetDay)->setTime(...$resetTime);
-    
-    if ($nextMonthTarget->month !== ($from->month % 12) + 1) {
-      $nextMonth = ($from->month % 12) + 1;
-      $nextYear = $from->year + ($from->month === 12 ? 1 : 0);
-      $lastDayOfNextMonth = Carbon::create($nextYear, $nextMonth, 1)->endOfMonth()->day;
-      $targetDay = min($resetDay, $lastDayOfNextMonth);
-      $nextMonthTarget = Carbon::create($nextYear, $nextMonth, $targetDay)->setTime(...$resetTime);
-    }
-    
-    return $nextMonthTarget;
+
+    $nextMonthBase = $currentMonthBase->copy()->addMonth();
+    return $nextMonthBase->copy()
+      ->day(min($resetDay, $nextMonthBase->daysInMonth))
+      ->setTime(...$resetTime);
   }
 
   /**
@@ -154,7 +151,7 @@ class TrafficResetService
    */
   private function getNextYearFirstDay(Carbon $from): Carbon
   {
-    return $from->copy()->addYear()->startOfYear();
+    return $from->copy()->startOfYear()->addYear();
   }
 
   /**
@@ -168,26 +165,24 @@ class TrafficResetService
    */
   private function getNextYearlyReset(User $user, Carbon $from): Carbon
   {
-    $expiredAt = Carbon::createFromTimestamp($user->expired_at, config('app.timezone'));
+    $tz = config('app.timezone');
+    $expiredAt = Carbon::createFromTimestamp($user->expired_at, $tz);
     $resetMonth = $expiredAt->month;
     $resetDay = $expiredAt->day;
     $resetTime = [$expiredAt->hour, $expiredAt->minute, $expiredAt->second];
 
-    $currentYearTarget = $from->copy()->month($resetMonth)->day($resetDay)->setTime(...$resetTime);
+    $currentYearBase = Carbon::create($from->year, $resetMonth, 1, 0, 0, 0, $tz);
+    $currentYearTarget = $currentYearBase->copy()
+      ->day(min($resetDay, $currentYearBase->daysInMonth))
+      ->setTime(...$resetTime);
     if ($currentYearTarget->timestamp > $from->timestamp) {
       return $currentYearTarget;
     }
-    
-    $nextYearTarget = $from->copy()->startOfYear()->addYears(1)->month($resetMonth)->day($resetDay)->setTime(...$resetTime);
-    
-    if ($nextYearTarget->month !== $resetMonth) {
-      $nextYear = $from->year + 1;
-      $lastDayOfMonth = Carbon::create($nextYear, $resetMonth, 1)->endOfMonth()->day;
-      $targetDay = min($resetDay, $lastDayOfMonth);
-      $nextYearTarget = Carbon::create($nextYear, $resetMonth, $targetDay)->setTime(...$resetTime);
-    }
-    
-    return $nextYearTarget;
+
+    $nextYearBase = Carbon::create($from->year + 1, $resetMonth, 1, 0, 0, 0, $tz);
+    return $nextYearBase->copy()
+      ->day(min($resetDay, $nextYearBase->daysInMonth))
+      ->setTime(...$resetTime);
   }
 
 

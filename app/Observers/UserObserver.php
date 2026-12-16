@@ -5,11 +5,10 @@ namespace App\Observers;
 use App\Jobs\NodeUserSyncJob;
 use App\Models\User;
 use App\Services\TrafficResetService;
+use Illuminate\Support\Facades\DB;
 
 class UserObserver
 {
-  public bool $afterCommit = true;
-
   public function __construct(
     private readonly TrafficResetService $trafficResetService
   ) {
@@ -17,31 +16,53 @@ class UserObserver
 
   public function updated(User $user): void
   {
-    // With $afterCommit = true, isDirty() is always false after commit.
-    // Use wasChanged() to detect what was actually modified.
+    // Capture original values synchronously before finishSave() calls syncOriginal(),
+    // then defer side effects until the surrounding DB transaction commits.
     $syncFields = ['group_id', 'uuid', 'speed_limit', 'device_limit', 'banned', 'expired_at', 'transfer_enable', 'u', 'd', 'plan_id'];
     $needsSync = $user->wasChanged($syncFields);
     $oldGroupId = $user->wasChanged('group_id') ? $user->getOriginal('group_id') : null;
+    $needsRecalc = $user->wasChanged(['plan_id', 'expired_at']);
+    $userId = (int) $user->id;
 
-    if ($user->wasChanged(['plan_id', 'expired_at'])) {
-      $this->recalculateNextResetAt($user);
+    if (!$needsSync && !$needsRecalc) {
+      return;
     }
 
-    if ($needsSync) {
-      NodeUserSyncJob::dispatch($user->id, 'updated', $oldGroupId);
-    }
+    DB::afterCommit(function () use ($userId, $oldGroupId, $needsSync, $needsRecalc) {
+      if ($needsRecalc) {
+        $freshUser = User::find($userId);
+        if ($freshUser) {
+          $this->recalculateNextResetAt($freshUser);
+        }
+      }
+
+      if ($needsSync) {
+        NodeUserSyncJob::dispatch($userId, 'updated', $oldGroupId !== null ? (int) $oldGroupId : null);
+      }
+    });
   }
 
   public function created(User $user): void
   {
-    $this->recalculateNextResetAt($user);
-    NodeUserSyncJob::dispatch($user->id, 'created');
+    $userId = (int) $user->id;
+    DB::afterCommit(function () use ($userId) {
+      $freshUser = User::find($userId);
+      if ($freshUser) {
+        $this->recalculateNextResetAt($freshUser);
+      }
+      NodeUserSyncJob::dispatch($userId, 'created');
+    });
   }
 
   public function deleted(User $user): void
   {
-    if ($user->group_id) {
-      NodeUserSyncJob::dispatch($user->id, 'deleted', $user->group_id);
+    $groupId = $user->getOriginal('group_id') ?? $user->group_id;
+    if ($groupId) {
+      $userId = (int) $user->id;
+      $oldGroupId = (int) $groupId;
+      DB::afterCommit(function () use ($userId, $oldGroupId) {
+        NodeUserSyncJob::dispatch($userId, 'deleted', $oldGroupId);
+      });
     }
   }
 

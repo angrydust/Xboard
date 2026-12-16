@@ -19,7 +19,16 @@ class NodeRegistry
     public static function add(int $nodeId, TcpConnection $conn): void
     {
         if (isset(self::$connections[$nodeId]) && self::$connections[$nodeId] !== $conn) {
-            self::$connections[$nodeId]->close();
+            $oldConn = self::$connections[$nodeId];
+            if (!empty($oldConn->machineId)) {
+                // Multiplexed machine connection: detach only this node instead of closing the whole socket.
+                $oldConn->machineNodeIds = array_values(array_filter(
+                    $oldConn->machineNodeIds ?? [],
+                    fn ($id) => (int) $id !== $nodeId
+                ));
+            } else {
+                $oldConn->close();
+            }
         }
         self::$connections[$nodeId] = $conn;
     }
@@ -35,13 +44,19 @@ class NodeRegistry
     /**
      * Remove a node mapping only if it still points to the given connection.
      * Passing null removes unconditionally (backward compat for single-node mode).
+     *
+     * @return bool True if the active mapping was removed, false if absent or already replaced.
      */
-    public static function remove(int $nodeId, ?TcpConnection $conn = null): void
+    public static function remove(int $nodeId, ?TcpConnection $conn = null): bool
     {
-        if ($conn !== null && isset(self::$connections[$nodeId]) && self::$connections[$nodeId] !== $conn) {
-            return; // already replaced by a newer connection
+        if (!isset(self::$connections[$nodeId])) {
+            return false;
+        }
+        if ($conn !== null && self::$connections[$nodeId] !== $conn) {
+            return false; // already replaced by a newer connection
         }
         unset(self::$connections[$nodeId]);
+        return true;
     }
 
     public static function removeMachine(int $machineId, ?TcpConnection $conn = null): void
@@ -91,27 +106,39 @@ class NodeRegistry
     /**
      * Update in-memory registry when a machine's node set changes.
      * Called from the WS process when a sync.nodes event is dispatched.
+     *
+     * @return array{added: int[], removed: int[]}
      */
-    public static function refreshMachineNodes(int $machineId, array $newNodeIds): void
+    public static function refreshMachineNodes(int $machineId, array $newNodeIds): array
     {
         $conn = self::getMachine($machineId);
         if (!$conn) {
-            return;
+            return ['added' => [], 'removed' => []];
         }
 
-        $oldNodeIds = $conn->machineNodeIds ?? [];
+        $oldNodeIds = array_map('intval', $conn->machineNodeIds ?? []);
+        $newNodeIds = array_values(array_unique(array_map('intval', $newNodeIds)));
 
+        $actuallyRemoved = [];
         // Remove nodes no longer on this machine
         foreach (array_diff($oldNodeIds, $newNodeIds) as $removedId) {
-            self::remove($removedId, $conn);
+            if (self::remove($removedId, $conn)) {
+                $actuallyRemoved[] = $removedId;
+            }
         }
 
-        // Add newly assigned nodes (via add() to close any stale standalone connection)
+        $added = array_values(array_diff($newNodeIds, $oldNodeIds));
+        // Add newly assigned nodes (rebind safely without closing other machines)
         foreach ($newNodeIds as $nodeId) {
             self::add($nodeId, $conn);
         }
 
         $conn->machineNodeIds = $newNodeIds;
+
+        return [
+            'added' => $added,
+            'removed' => $actuallyRemoved,
+        ];
     }
 
     public static function sendMachine(int $machineId, string $event, array $data): bool

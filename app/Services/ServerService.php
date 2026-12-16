@@ -404,15 +404,24 @@ class ServerService
      */
     public static function getServer($serverId, ?string $serverType = null): Server | null
     {
+        $serverIdStr = is_scalar($serverId) ? trim((string) $serverId) : '';
+        if ($serverIdStr === '') {
+            return null;
+        }
+        $isNumericId = ctype_digit($serverIdStr);
+
         return Server::query()
             ->when($serverType, function ($query) use ($serverType) {
                 $query->where('type', Server::normalizeType($serverType));
             })
-            ->where(function ($query) use ($serverId) {
-                $query->where('code', $serverId)
-                    ->orWhere('id', $serverId);
+            ->where(function ($query) use ($serverIdStr, $isNumericId) {
+                $query->where('code', $serverIdStr);
+                if ($isNumericId) {
+                    $query->orWhere('id', (int) $serverIdStr);
+                }
             })
-            ->orderByRaw('CASE WHEN code = ? THEN 0 ELSE 1 END', [$serverId])
+            ->orderByRaw('CASE WHEN code = ? THEN 0 ELSE 1 END', [$serverIdStr])
+            ->orderBy('id')
             ->first();
     }
 }
