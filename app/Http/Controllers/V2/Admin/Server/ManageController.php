@@ -57,6 +57,17 @@ class ManageController extends Controller
             if (!$server) {
                 return $this->fail([400202, '服务器不存在']);
             }
+            // 若前端表单未显式提交 support_x25519mlkem768，保留原节点已配置的值避免误覆盖
+            $rawRealitySettings = $request->input('protocol_settings.reality_settings');
+            if (
+                is_array($params['protocol_settings']['reality_settings'] ?? null)
+                && (!is_array($rawRealitySettings) || !array_key_exists('support_x25519mlkem768', $rawRealitySettings))
+            ) {
+                $existingSupport = data_get($server->protocol_settings, 'reality_settings.support_x25519mlkem768');
+                if ($existingSupport !== null) {
+                    $params['protocol_settings']['reality_settings']['support_x25519mlkem768'] = (bool) $existingSupport;
+                }
+            }
             try {
                 $server->update($params);
                 return $this->success(true);
