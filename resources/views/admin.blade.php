@@ -10,37 +10,8 @@
     <link rel="shortcut icon" href="{{ $logo }}" />
     <link rel="apple-touch-icon" href="{{ $logo }}" />
   @endif
+  <script src="/assets/admin-theme.js?v={{ $version }}"></script>
   <script>
-    (function () {
-      var KEY = 'vite-ui-theme';
-      var mql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-      var applySystemTheme = function () {
-        var current = null;
-        try {
-          current = localStorage.getItem(KEY);
-        } catch (_) {}
-        if (current && current !== 'system') return;
-        var resolved = mql && mql.matches ? 'dark' : 'light';
-        var root = document.documentElement;
-        root.classList.remove('light', 'dark');
-        root.classList.add(resolved);
-        var meta = document.querySelector("meta[name='theme-color']");
-        if (meta) meta.setAttribute('content', resolved === 'dark' ? '#020817' : '#fff');
-      };
-      try {
-        if (!localStorage.getItem(KEY)) {
-          localStorage.setItem(KEY, 'system');
-        }
-      } catch (_) {}
-      applySystemTheme();
-      if (mql) {
-        if (typeof mql.addEventListener === 'function') {
-          mql.addEventListener('change', applySystemTheme);
-        } else if (typeof mql.addListener === 'function') {
-          mql.addListener(applySystemTheme);
-        }
-      }
-    })();
     window.settings = {
       base_url: "/",
       title: "{{ $title }}",
