@@ -11,30 +11,61 @@ use App\Models\InviteCode;
 use App\Models\Order;
 use App\Models\User;
 use App\Utils\Helper;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class InviteController extends Controller
 {
     public function save(Request $request)
     {
-        if (InviteCode::where('user_id', $request->user()->id)->where('status', 0)->count() >= admin_setting('invite_gen_limit', 5)) {
-            return $this->fail([400,__('The maximum number of creations has been reached')]);
+        $userId = (int) $request->user()->id;
+        $limit = (int) admin_setting('invite_gen_limit', 5);
+
+        $created = DB::transaction(function () use ($userId, $limit): bool {
+            // Serialize concurrent invite code creation for the same user
+            User::whereKey($userId)->lockForUpdate()->first();
+
+            if (InviteCode::where('user_id', $userId)->where('status', 0)->count() >= $limit) {
+                return false;
+            }
+
+            $this->createUniqueInviteCode($userId);
+            return true;
+        });
+
+        if (!$created) {
+            return $this->fail([400, __('The maximum number of creations has been reached')]);
         }
-        $inviteCode = new InviteCode();
-        $inviteCode->user_id = $request->user()->id;
-        $inviteCode->code = $this->generateUniqueInviteCode();
-        return $this->success($inviteCode->save());
+
+        return $this->success(true);
     }
 
     /**
-     * Generate an unused invite code and retry on collision.
+     * Persist an unused invite code and retry on unique-key collision.
      */
-    private function generateUniqueInviteCode(int $maxAttempts = 16): string
+    private function createUniqueInviteCode(int $userId, int $maxAttempts = 16): InviteCode
     {
         for ($i = 0; $i < $maxAttempts; $i++) {
             $code = Helper::randomChar(8);
-            if (!InviteCode::where('code', $code)->exists()) {
-                return $code;
+            if (InviteCode::where('code', $code)->exists()) {
+                continue;
+            }
+
+            try {
+                return DB::transaction(function () use ($userId, $code): InviteCode {
+                    $inviteCode = new InviteCode();
+                    $inviteCode->user_id = $userId;
+                    $inviteCode->code = $code;
+                    $inviteCode->save();
+                    return $inviteCode;
+                });
+            } catch (QueryException $e) {
+                $sqlState = (string) ($e->errorInfo[0] ?? $e->getCode());
+                if ($sqlState === '23000' || $sqlState === '23505') {
+                    continue;
+                }
+                throw $e;
             }
         }
 

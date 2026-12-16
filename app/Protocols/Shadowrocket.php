@@ -114,10 +114,17 @@ class Shadowrocket extends AbstractProtocol
 
         switch (data_get($protocol_settings, 'network')) {
             case 'tcp':
-                if (data_get($protocol_settings, 'network_settings.header.type', 'none') !== 'none') {
-                    $config['obfs'] = data_get($protocol_settings, 'network_settings.header.type');
-                    $config['path'] = \Illuminate\Support\Arr::random(data_get($protocol_settings, 'network_settings.header.request.path', ['/']));
-                    $config['obfsParam'] = \Illuminate\Support\Arr::random(data_get($protocol_settings, 'network_settings.header.request.headers.Host', ['www.example.com']));
+                $headerType = data_get($protocol_settings, 'network_settings.header.type');
+                if (is_string($headerType) && $headerType !== '' && $headerType !== 'none') {
+                    $config['obfs'] = $headerType;
+                    $config['path'] = self::pickRandomOrString(
+                        data_get($protocol_settings, 'network_settings.header.request.path'),
+                        '/'
+                    );
+                    $config['obfsParam'] = self::pickRandomOrString(
+                        data_get($protocol_settings, 'network_settings.header.request.headers.Host'),
+                        'www.example.com'
+                    );
                 }
                 break;
             case 'ws':
@@ -170,6 +177,18 @@ class Shadowrocket extends AbstractProtocol
         return $uri;
     }
 
+    private static function pickRandomOrString(mixed $value, string $default): string
+    {
+        if (is_array($value)) {
+            $nonEmpty = array_values(array_filter($value, static fn ($item) => is_scalar($item) && (string) $item !== ''));
+            return !empty($nonEmpty) ? (string) \Illuminate\Support\Arr::random($nonEmpty) : $default;
+        }
+        if (is_scalar($value) && (string) $value !== '') {
+            return (string) $value;
+        }
+        return $default;
+    }
+
     public static function buildVless($uuid, $server)
     {
         $protocol_settings = $server['protocol_settings'];
@@ -179,7 +198,7 @@ class Shadowrocket extends AbstractProtocol
 
         $config = [
             'tfo' => 1,
-            'security' => '',
+            'security' => 'none',
             'encryption' => match (data_get($protocol_settings, 'encryption.enabled')) {
                 true => data_get($protocol_settings, 'encryption.encryption') ?: 'none',
                 default => 'none'
@@ -198,7 +217,7 @@ class Shadowrocket extends AbstractProtocol
                 if ($serverName = data_get($protocol_settings, 'tls_settings.server_name')) {
                     $config['sni'] = $serverName;
                 }
-                if ($fp = Helper::getTlsFingerprint(data_get($protocol_settings, 'utls'))) {
+                if (data_get($protocol_settings, 'utls.enabled') && ($fp = Helper::getTlsFingerprint(data_get($protocol_settings, 'utls')))) {
                     $config['fp'] = $fp;
                 }
                 break;
@@ -207,7 +226,7 @@ class Shadowrocket extends AbstractProtocol
                 $config['pbk'] = data_get($protocol_settings, 'reality_settings.public_key');
                 $config['sid'] = data_get($protocol_settings, 'reality_settings.short_id');
                 $config['sni'] = data_get($protocol_settings, 'reality_settings.server_name');
-                if ($fp = Helper::getTlsFingerprint(data_get($protocol_settings, 'utls'))) {
+                if (data_get($protocol_settings, 'utls.enabled') && ($fp = Helper::getTlsFingerprint(data_get($protocol_settings, 'utls')))) {
                     $config['fp'] = $fp;
                 }
                 break;
@@ -218,10 +237,17 @@ class Shadowrocket extends AbstractProtocol
         switch (data_get($protocol_settings, 'network')) {
             case 'tcp':
                 // 标准 VLESS URI 用 headerType 表示 TCP(RAW) 的 HTTP 伪装头
-                if (data_get($protocol_settings, 'network_settings.header.type', 'none') !== 'none') {
-                    $config['headerType'] = data_get($protocol_settings, 'network_settings.header.type');
-                    $config['path'] = \Illuminate\Support\Arr::random(data_get($protocol_settings, 'network_settings.header.request.path', ['/']));
-                    $config['host'] = \Illuminate\Support\Arr::random(data_get($protocol_settings, 'network_settings.header.request.headers.Host', ['www.example.com']));
+                $headerType = data_get($protocol_settings, 'network_settings.header.type');
+                if (is_string($headerType) && $headerType !== '' && $headerType !== 'none') {
+                    $config['headerType'] = $headerType;
+                    $config['path'] = self::pickRandomOrString(
+                        data_get($protocol_settings, 'network_settings.header.request.path'),
+                        '/'
+                    );
+                    $config['host'] = self::pickRandomOrString(
+                        data_get($protocol_settings, 'network_settings.header.request.headers.Host'),
+                        'www.example.com'
+                    );
                 }
                 break;
             case 'ws':
@@ -257,13 +283,13 @@ class Shadowrocket extends AbstractProtocol
                 if ($path = data_get($protocol_settings, 'network_settings.path')) {
                     $config['path'] = $path;
                 }
-                $config['host'] = data_get($protocol_settings, 'network_settings.host', $host);
+                $config['host'] = data_get($protocol_settings, 'network_settings.host') ?: $host;
                 break;
             case 'xhttp':
                 if ($path = data_get($protocol_settings, 'network_settings.path')) {
                     $config['path'] = $path;
                 }
-                $config['host'] = data_get($protocol_settings, 'network_settings.host', $host);
+                $config['host'] = data_get($protocol_settings, 'network_settings.host') ?: $host;
                 if ($mode = data_get($protocol_settings, 'network_settings.mode', 'auto')) {
                     $config['mode'] = $mode;
                 }
