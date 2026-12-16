@@ -43,9 +43,12 @@ class PlanController extends Controller
                 return $this->fail([400202, '该订阅不存在']);
             }
             
+            $oldGroupId = $plan->group_id;
+            $forceUpdate = (bool) $request->input('force_update');
+
             DB::beginTransaction();
             try {
-                if ($request->input('force_update')) {
+                if ($forceUpdate) {
                     User::where('plan_id', $plan->id)->update([
                         'group_id' => $params['group_id'],
                         'transfer_enable' => $params['transfer_enable'] * 1073741824,
@@ -55,6 +58,13 @@ class PlanController extends Controller
                 }
                 $plan->update($params);
                 DB::commit();
+
+                if ($forceUpdate) {
+                    $affectedGroups = array_unique(array_filter([(int) $oldGroupId, (int) ($params['group_id'] ?? 0)]));
+                    foreach ($affectedGroups as $groupId) {
+                        \App\Services\NodeSyncService::notifyUsersUpdatedByGroup($groupId);
+                    }
+                }
                 return $this->success(true);
             } catch (\Exception $e) {
                 DB::rollBack();

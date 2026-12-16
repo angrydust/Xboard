@@ -20,8 +20,8 @@ class ServerRouteObserver
 
     private function notifyAffectedNodes(int $routeId): void
     {
-        $servers = Server::where('show', 1)->get()->filter(
-            fn ($s) => in_array($routeId, $s->route_ids ?? [])
+        $servers = Server::query()->get()->filter(
+            fn ($s) => in_array($routeId, array_map('intval', is_array($s->route_ids) ? $s->route_ids : []), true)
         );
 
         foreach ($servers as $server) {

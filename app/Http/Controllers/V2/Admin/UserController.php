@@ -816,20 +816,41 @@ class UserController extends Controller
             $builder->whereIn('id', $userIds);
         } // all: ignore filter/sort
 
+        $bannedUsersByGroup = [];
         try {
-            DB::transaction(function () use ($builder): void {
-                $ids = (clone $builder)->reorder()->lockForUpdate()->pluck('id');
+            DB::transaction(function () use ($builder, &$bannedUsersByGroup): void {
+                $affectedUsers = (clone $builder)->reorder()->lockForUpdate()->get(['id', 'group_id']);
+                $ids = $affectedUsers->pluck('id');
                 $builder->update(['banned' => 1]);
                 foreach ($ids->chunk(500) as $chunk) {
                     \Laravel\Sanctum\PersonalAccessToken::where('tokenable_type', (new User())->getMorphClass())
                         ->whereIn('tokenable_id', $chunk)->delete();
+                }
+                foreach ($affectedUsers as $affectedUser) {
+                    if ($affectedUser->group_id) {
+                        $bannedUsersByGroup[(int) $affectedUser->group_id][] = (int) $affectedUser->id;
+                    }
                 }
             });
         } catch (\Exception $e) {
             Log::error($e);
             return $this->fail([500, '处理失败']);
         }
-        // Full refresh not implemented.
+
+        foreach ($bannedUsersByGroup as $groupId => $groupUserIds) {
+            $servers = \App\Models\Server::whereJsonContains('group_ids', (string) $groupId)->get(['id']);
+            foreach ($servers as $server) {
+                if (!\App\Services\NodeSyncService::isNodeOnline($server->id)) {
+                    continue;
+                }
+                foreach (array_chunk($groupUserIds, 500) as $chunk) {
+                    \App\Services\NodeSyncService::push($server->id, 'sync.user.delta', [
+                        'action' => 'remove',
+                        'users' => array_map(static fn (int $id) => ['id' => $id], $chunk),
+                    ]);
+                }
+            }
+        }
         return $this->success(true);
     }
 

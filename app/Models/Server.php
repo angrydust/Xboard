@@ -568,8 +568,19 @@ class Server extends Model
         $now = now()->format('H:i');
         $ranges = $this->rate_time_ranges ?? [];
         $matchedRange = collect($ranges)
-            ->first(fn($range) => $now >= $range['start'] && $now <= $range['end']);
-        
+            ->first(function ($range) use ($now) {
+                $start = $range['start'] ?? null;
+                $end = $range['end'] ?? null;
+                if (!is_string($start) || !is_string($end) || $start === '' || $end === '') {
+                    return false;
+                }
+                // 支持跨午夜时段（如 23:00 - 07:00）
+                if ($start > $end) {
+                    return $now >= $start || $now <= $end;
+                }
+                return $now >= $start && $now <= $end;
+            });
+
         return $matchedRange ? (float) $matchedRange['rate'] : (float) $this->rate;
     }
 }

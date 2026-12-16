@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Redis;
 class DeviceStateService
 {
     private const PREFIX = 'user_devices:';
+    private const NODE_USERS_PREFIX = 'node_device_users:';
     private const TTL = 300;                     // device state ttl
     private const DB_THROTTLE = 10;             // update db throttle
 
@@ -42,6 +43,11 @@ class DeviceStateService
             }
             Redis::hMset($key, $fields);
             Redis::expire($key, self::TTL);
+            $nodeSetKey = self::NODE_USERS_PREFIX . $nodeId;
+            Redis::sadd($nodeSetKey, $userId);
+            Redis::expire($nodeSetKey, self::TTL * 2);
+        } else {
+            Redis::srem(self::NODE_USERS_PREFIX . $nodeId, $userId);
         }
 
         $this->notifyUpdate($userId);
@@ -53,19 +59,39 @@ class DeviceStateService
      */
     public function getNodeDevices(int $nodeId): array
     {
-        $keys = Redis::keys(self::PREFIX . '*');
+        $nodeSetKey = self::NODE_USERS_PREFIX . $nodeId;
+        $userIds = Redis::smembers($nodeSetKey);
+        if (empty($userIds)) {
+            return [];
+        }
+
         $prefix = "{$nodeId}:";
+        $now = time();
         $result = [];
-        foreach ($keys as $key) {
-            $actualKey = $this->removeRedisPrefix($key);
-            $uid = (int) substr($actualKey, strlen(self::PREFIX));
-            $data = Redis::hgetall($actualKey);
+        $staleUserIds = [];
+
+        foreach ($userIds as $rawUid) {
+            $uid = (int) $rawUid;
+            if ($uid <= 0) {
+                $staleUserIds[] = $rawUid;
+                continue;
+            }
+            $data = Redis::hgetall(self::PREFIX . $uid);
+            $hasNodeEntry = false;
             foreach ($data as $field => $timestamp) {
-                if (str_starts_with($field, $prefix)) {
+                if (str_starts_with($field, $prefix) && ($now - (int) $timestamp <= self::TTL)) {
                     $ip = substr($field, strlen($prefix));
                     $result[$uid][] = $ip;
+                    $hasNodeEntry = true;
                 }
             }
+            if (!$hasNodeEntry) {
+                $staleUserIds[] = $rawUid;
+            }
+        }
+
+        if (!empty($staleUserIds)) {
+            Redis::srem($nodeSetKey, ...$staleUserIds);
         }
 
         return $result;
@@ -84,6 +110,7 @@ class DeviceStateService
                 Redis::hdel($key, $field);
             }
         }
+        Redis::srem(self::NODE_USERS_PREFIX . $nodeId, $userId);
     }
 
     /**
@@ -103,6 +130,8 @@ class DeviceStateService
             }
             $this->notifyUpdate($userId);
         }
+
+        Redis::del(self::NODE_USERS_PREFIX . $nodeId);
 
         return array_keys($oldDevices);
     }
@@ -193,15 +222,13 @@ class DeviceStateService
     {
         $dbThrottleKey = "device:db_throttle:{$userId}";
 
-        // if (Redis::setnx($dbThrottleKey, 1)) {
-        //     Redis::expire($dbThrottleKey, self::DB_THROTTLE);
-
+        if (Redis::set($dbThrottleKey, 1, 'EX', self::DB_THROTTLE, 'NX')) {
             User::query()
                 ->whereKey($userId)
                 ->update([
                     'online_count' => $this->getDeviceCount($userId),
                     'last_online_at' => now(),
                 ]);
-        // }
+        }
     }
 }

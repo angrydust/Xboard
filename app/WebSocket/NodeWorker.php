@@ -106,17 +106,23 @@ class NodeWorker
         });
 
         Timer::add(10, function () {
-            $pendingNodeIds = Redis::spop('device:push_pending_nodes', 100);
-            if (empty($pendingNodeIds)) {
-                return;
-            }
-
-            $service = app(DeviceStateService::class);
-            foreach ($pendingNodeIds as $nodeId) {
-                $nodeId = (int) $nodeId;
-                if (NodeRegistry::get($nodeId) !== null) {
-                    NodeEventHandlers::pushDeviceStateToNode($nodeId, $service);
+            try {
+                $pendingNodeIds = Redis::spop('device:push_pending_nodes', 100);
+                if (empty($pendingNodeIds)) {
+                    return;
                 }
+
+                $service = app(DeviceStateService::class);
+                foreach ($pendingNodeIds as $nodeId) {
+                    $nodeId = (int) $nodeId;
+                    if (NodeRegistry::get($nodeId) !== null) {
+                        NodeEventHandlers::pushDeviceStateToNode($nodeId, $service);
+                    }
+                }
+            } catch (\Throwable $e) {
+                Log::error('[WS] Failed to flush pending device pushes', [
+                    'error' => $e->getMessage(),
+                ]);
             }
         });
     }
@@ -148,11 +154,21 @@ class NodeWorker
             Timer::del($conn->authTimer);
         }
 
-        // 判断认证模式
-        if (!empty($params['machine_id'])) {
-            $this->authenticateMachine($conn, $params);
-        } else {
-            $this->authenticateNode($conn, $params);
+        try {
+            // 判断认证模式
+            if (!empty($params['machine_id'])) {
+                $this->authenticateMachine($conn, $params);
+            } else {
+                $this->authenticateNode($conn, $params);
+            }
+        } catch (\Throwable $e) {
+            Log::error('[WS] Authentication handler error', [
+                'error' => $e->getMessage(),
+            ]);
+            $conn->close(json_encode([
+                'event' => 'error',
+                'data' => ['message' => 'internal error'],
+            ]));
         }
     }
 
@@ -164,6 +180,8 @@ class NodeWorker
         $token = is_string($params['token'] ?? null) ? $params['token'] : '';
         $rawNodeId = is_scalar($params['node_id'] ?? null) ? trim((string) $params['node_id']) : '';
 
+        // 每次认证前刷新常驻进程内 Setting 本地缓存，确保后台轮换 server_token 立即生效
+        app(\App\Support\Setting::class)->resetLocalCache();
         $serverToken = (string) admin_setting('server_token', '');
         if ($token === '' || $serverToken === '' || !hash_equals($serverToken, $token)) {
             $conn->close(json_encode([
@@ -270,31 +288,38 @@ class NodeWorker
 
         $event = $msg['event'] ?? '';
 
-        // 机器连接：从消息中读取 node_id 来分派到具体节点
-        if (!empty($conn->machineNodeIds)) {
-            if ($event === 'pong') {
-                foreach ($conn->machineNodeIds as $nid) {
-                    Cache::put("node_ws_alive:{$nid}", true, 86400);
+        try {
+            // 机器连接：从消息中读取 node_id 来分派到具体节点
+            if (!empty($conn->machineNodeIds)) {
+                if ($event === 'pong') {
+                    foreach ($conn->machineNodeIds as $nid) {
+                        Cache::put("node_ws_alive:{$nid}", true, 86400);
+                    }
+                    return;
+                }
+
+                $nodeId = (int) ($msg['data']['node_id'] ?? 0);
+                if ($nodeId <= 0 || !in_array($nodeId, $conn->machineNodeIds, true)) {
+                    return;
+                }
+                if (isset($this->handlers[$event])) {
+                    $handler = $this->handlers[$event];
+                    $handler($conn, $nodeId, $msg['data'] ?? []);
                 }
                 return;
             }
 
-            $nodeId = (int) ($msg['data']['node_id'] ?? 0);
-            if ($nodeId <= 0 || !in_array($nodeId, $conn->machineNodeIds, true)) {
-                return;
-            }
-            if (isset($this->handlers[$event])) {
+            // 旧模式：单节点
+            $nodeId = $conn->nodeId ?? null;
+            if (isset($this->handlers[$event]) && $nodeId) {
                 $handler = $this->handlers[$event];
                 $handler($conn, $nodeId, $msg['data'] ?? []);
             }
-            return;
-        }
-
-        // 旧模式：单节点
-        $nodeId = $conn->nodeId ?? null;
-        if (isset($this->handlers[$event]) && $nodeId) {
-            $handler = $this->handlers[$event];
-            $handler($conn, $nodeId, $msg['data'] ?? []);
+        } catch (\Throwable $e) {
+            Log::error('[WS] Message handler error', [
+                'event' => $event,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 
@@ -344,10 +369,27 @@ class NodeWorker
 
     private function subscribeRedis(): void
     {
+        $url = config('database.redis.default.url');
         $host = config('database.redis.default.host', '127.0.0.1');
         $port = config('database.redis.default.port', 6379);
+        $password = config('database.redis.default.password');
+        $database = config('database.redis.default.database', 0);
 
-        if (str_starts_with($host, '/')) {
+        if (is_string($url) && $url !== '') {
+            $parsed = parse_url($url);
+            if (is_array($parsed)) {
+                $host = $parsed['host'] ?? $host;
+                $port = $parsed['port'] ?? $port;
+                if (isset($parsed['pass'])) {
+                    $password = rawurldecode($parsed['pass']);
+                }
+                if (isset($parsed['path']) && ltrim($parsed['path'], '/') !== '') {
+                    $database = (int) ltrim($parsed['path'], '/');
+                }
+            }
+        }
+
+        if (str_starts_with((string) $host, '/')) {
             $redisUri = "unix://{$host}";
         } else {
             $redisUri = "redis://{$host}:{$port}";
@@ -355,66 +397,85 @@ class NodeWorker
 
         $redis = new \Workerman\Redis\Client($redisUri);
 
-        $password = config('database.redis.default.password');
         if ($password) {
             $redis->auth($password);
+        }
+        if ((int) $database > 0) {
+            $redis->select((int) $database);
         }
 
         $prefix = config('database.redis.options.prefix', '');
         $channel = $prefix . 'node:push';
 
         $redis->subscribe([$channel], function ($chan, $message) {
-            $payload = json_decode($message, true);
-            if (!is_array($payload)) {
-                return;
-            }
-
-            $event = $payload['event'] ?? '';
-            $data = $payload['data'] ?? [];
-
-            // Machine-level events (e.g., sync.nodes)
-            $machineId = $payload['machine_id'] ?? null;
-            if ($machineId && $event) {
-                $membershipDiff = ['added' => [], 'removed' => []];
-                // Update server-side registry when node membership changes
-                if ($event === 'sync.nodes') {
-                    $nodeIds = array_map('intval', array_column($data['nodes'] ?? [], 'id'));
-                    $membershipDiff = NodeRegistry::refreshMachineNodes((int) $machineId, $nodeIds);
+            try {
+                $payload = json_decode($message, true);
+                if (!is_array($payload)) {
+                    return;
                 }
 
-                $sent = NodeRegistry::sendMachine((int) $machineId, $event, $data);
-                if ($sent) {
-                    Log::debug("[WS] Pushed {$event} to machine#{$machineId}");
-                }
+                $event = $payload['event'] ?? '';
+                $data = $payload['data'] ?? [];
 
-                if ($event === 'sync.nodes') {
-                    $deviceService = app(DeviceStateService::class);
-                    foreach ($membershipDiff['removed'] as $removedId) {
-                        Cache::forget("node_ws_alive:{$removedId}");
-                        $deviceService->clearAllNodeDevices($removedId);
+                // Machine-level events (e.g., sync.nodes, machine.disconnect)
+                $machineId = $payload['machine_id'] ?? null;
+                if ($machineId && $event) {
+                    if ($event === 'machine.disconnect') {
+                        $machineConn = NodeRegistry::getMachine((int) $machineId);
+                        if ($machineConn) {
+                            $machineConn->close(json_encode([
+                                'event' => 'error',
+                                'data' => ['message' => $data['reason'] ?? 'machine disconnected'],
+                            ]));
+                        }
+                        return;
                     }
-                    $machineConn = NodeRegistry::getMachine((int) $machineId);
-                    if ($machineConn && !empty($membershipDiff['added'])) {
-                        $addedServers = Server::whereIn('id', $membershipDiff['added'])->get();
-                        foreach ($addedServers as $server) {
-                            Cache::put("node_ws_alive:{$server->id}", true, 86400);
-                            $deviceService->clearAllNodeDevices((int) $server->id);
-                            NodeEventHandlers::pushFullSync($machineConn, $server);
+
+                    $membershipDiff = ['added' => [], 'removed' => []];
+                    // Update server-side registry when node membership changes
+                    if ($event === 'sync.nodes') {
+                        $nodeIds = array_map('intval', array_column($data['nodes'] ?? [], 'id'));
+                        $membershipDiff = NodeRegistry::refreshMachineNodes((int) $machineId, $nodeIds);
+                    }
+
+                    $sent = NodeRegistry::sendMachine((int) $machineId, $event, $data);
+                    if ($sent) {
+                        Log::debug("[WS] Pushed {$event} to machine#{$machineId}");
+                    }
+
+                    if ($event === 'sync.nodes') {
+                        $deviceService = app(DeviceStateService::class);
+                        foreach ($membershipDiff['removed'] as $removedId) {
+                            Cache::forget("node_ws_alive:{$removedId}");
+                            $deviceService->clearAllNodeDevices($removedId);
+                        }
+                        $machineConn = NodeRegistry::getMachine((int) $machineId);
+                        if ($machineConn && !empty($membershipDiff['added'])) {
+                            $addedServers = Server::whereIn('id', $membershipDiff['added'])->get();
+                            foreach ($addedServers as $server) {
+                                Cache::put("node_ws_alive:{$server->id}", true, 86400);
+                                $deviceService->clearAllNodeDevices((int) $server->id);
+                                NodeEventHandlers::pushFullSync($machineConn, $server);
+                            }
                         }
                     }
+                    return;
                 }
-                return;
-            }
 
-            // Per-node events
-            $nodeId = $payload['node_id'] ?? null;
-            if (!$nodeId || !$event) {
-                return;
-            }
+                // Per-node events
+                $nodeId = $payload['node_id'] ?? null;
+                if (!$nodeId || !$event) {
+                    return;
+                }
 
-            $sent = NodeRegistry::send((int) $nodeId, $event, $data);
-            if ($sent) {
-                Log::debug("[WS] Pushed {$event} to node#{$nodeId}");
+                $sent = NodeRegistry::send((int) $nodeId, $event, $data);
+                if ($sent) {
+                    Log::debug("[WS] Pushed {$event} to node#{$nodeId}");
+                }
+            } catch (\Throwable $e) {
+                Log::error('[WS] Redis subscribe callback error', [
+                    'error' => $e->getMessage(),
+                ]);
             }
         });
 

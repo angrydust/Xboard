@@ -286,16 +286,15 @@ class StatisticalService
             $endAt = $times[1];
         }
 
-        $statistics = Server::whereHas(
-            'stats',
-            function ($query) use ($startAt, $endAt) {
-                $query->where('record_at', '>=', $startAt)
-                    ->where('record_at', '<', $endAt)
-                    ->where('record_type', 'd');
-            }
-        )
-            ->withSum('stats as u', 'u') // 预加载 u 的总和
-            ->withSum('stats as d', 'd') // 预加载 d 的总和
+        $statsConstraint = function ($query) use ($startAt, $endAt) {
+            $query->where('record_at', '>=', $startAt)
+                ->where('record_at', '<', $endAt)
+                ->where('record_type', 'd');
+        };
+
+        $statistics = Server::whereHas('stats', $statsConstraint)
+            ->withSum(['stats as u' => $statsConstraint], 'u') // 预加载时间范围内的 u 总和
+            ->withSum(['stats as d' => $statsConstraint], 'd') // 预加载时间范围内的 d 总和
             ->get()
             ->map(function ($item) {
                 return [

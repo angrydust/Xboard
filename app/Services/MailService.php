@@ -14,6 +14,8 @@ use Illuminate\Support\Facades\Mail;
 
 class MailService
 {
+    private static ?array $defaultMailConfig = null;
+
     // Render {{key}} / {{key|default}} placeholders.
     private static function renderPlaceholders(string $template, array $vars): string
     {
@@ -239,15 +241,52 @@ class MailService
      */
     public static function sendEmail(array $params)
     {
-        if (admin_setting('email_host')) {
-            Config::set('mail.host', admin_setting('email_host', config('mail.host')));
-            Config::set('mail.port', admin_setting('email_port', config('mail.port')));
-            Config::set('mail.encryption', admin_setting('email_encryption', config('mail.encryption')));
-            Config::set('mail.username', admin_setting('email_username', config('mail.username')));
-            Config::set('mail.password', admin_setting('email_password', config('mail.password')));
-            Config::set('mail.from.address', admin_setting('email_from_address', config('mail.from.address')));
-            Config::set('mail.from.name', admin_setting('app_name', 'XBoard'));
+        if (self::$defaultMailConfig === null) {
+            self::$defaultMailConfig = [
+                'host' => config('mail.mailers.smtp.host', config('mail.host')),
+                'port' => config('mail.mailers.smtp.port', config('mail.port')),
+                'encryption' => config('mail.mailers.smtp.encryption', config('mail.encryption')),
+                'username' => config('mail.mailers.smtp.username', config('mail.username')),
+                'password' => config('mail.mailers.smtp.password', config('mail.password')),
+                'from_address' => config('mail.from.address'),
+                'from_name' => config('mail.from.name'),
+            ];
         }
+
+        if (admin_setting('email_host')) {
+            $host = admin_setting('email_host', self::$defaultMailConfig['host']);
+            $port = admin_setting('email_port', self::$defaultMailConfig['port']);
+            $encryption = admin_setting('email_encryption', self::$defaultMailConfig['encryption']);
+            $username = admin_setting('email_username', self::$defaultMailConfig['username']);
+            $password = admin_setting('email_password', self::$defaultMailConfig['password']);
+            $fromAddress = admin_setting('email_from_address', self::$defaultMailConfig['from_address']);
+            $fromName = admin_setting('app_name', 'XBoard');
+        } else {
+            $host = self::$defaultMailConfig['host'];
+            $port = self::$defaultMailConfig['port'];
+            $encryption = self::$defaultMailConfig['encryption'];
+            $username = self::$defaultMailConfig['username'];
+            $password = self::$defaultMailConfig['password'];
+            $fromAddress = self::$defaultMailConfig['from_address'];
+            $fromName = self::$defaultMailConfig['from_name'] ?? admin_setting('app_name', 'XBoard');
+        }
+
+        Config::set('mail.host', $host);
+        Config::set('mail.port', $port);
+        Config::set('mail.encryption', $encryption);
+        Config::set('mail.username', $username);
+        Config::set('mail.password', $password);
+        Config::set('mail.mailers.smtp.host', $host);
+        Config::set('mail.mailers.smtp.port', $port);
+        Config::set('mail.mailers.smtp.encryption', $encryption);
+        Config::set('mail.mailers.smtp.username', $username);
+        Config::set('mail.mailers.smtp.password', $password);
+        Config::set('mail.from.address', $fromAddress);
+        Config::set('mail.from.name', $fromName);
+
+        // 清除常驻进程（Horizon / Octane）中 MailManager 缓存的旧 Transport/Mailer 实例
+        Mail::purge(config('mail.default', 'smtp'));
+        Mail::purge('smtp');
         $email = $params['email'];
         $subject = $params['subject'];
         $templateName = $params['template_name'];

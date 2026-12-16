@@ -130,6 +130,14 @@ class Setting
     }
 
     /**
+     * 清除常驻进程内的本地配置缓存，确保下次读取从 Redis 获取最新值
+     */
+    public function resetLocalCache(): void
+    {
+        $this->loadedSettings = null;
+    }
+
+    /**
      * 清空缓存
      */
     private function flush(): void

@@ -51,13 +51,15 @@ class StatUserJob implements ShouldQueue
             ? strtotime(date('Y-m-01'))
             : strtotime(date('Y-m-d'));
 
-        foreach ($this->data as $uid => $v) {
-            try {
-                $this->processUserStat($uid, $v, $recordAt);
-            } catch (\Exception $e) {
-                Log::error('StatUserJob failed for user ' . $uid . ': ' . $e->getMessage());
-                throw $e;
-            }
+        try {
+            DB::transaction(function () use ($recordAt) {
+                foreach ($this->data as $uid => $v) {
+                    $this->processUserStat($uid, $v, $recordAt);
+                }
+            }, 3);
+        } catch (\Exception $e) {
+            Log::error('StatUserJob failed: ' . $e->getMessage());
+            throw $e;
         }
     }
 

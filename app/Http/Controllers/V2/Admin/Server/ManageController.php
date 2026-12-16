@@ -145,9 +145,17 @@ class ManageController extends Controller
         }
 
         try {
+            $servers = Server::whereIn('id', $ids)->get(['id', 'machine_id']);
             $deleted = Server::whereIn('id', $ids)->delete();
             if ($deleted === false) {
                 return $this->fail([500, '批量删除失败']);
+            }
+            $machineIds = $servers->pluck('machine_id')->filter()->unique();
+            foreach ($machineIds as $machineId) {
+                \App\Services\NodeSyncService::notifyMachineNodesChanged((int) $machineId);
+            }
+            foreach ($servers as $server) {
+                \Illuminate\Support\Facades\Cache::forget("node_ws_alive:{$server->id}");
             }
             return $this->success(true);
         } catch (\Exception $e) {

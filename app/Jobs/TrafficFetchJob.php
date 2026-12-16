@@ -18,7 +18,7 @@ class TrafficFetchJob implements ShouldQueue
     protected $protocol;
     protected $timestamp;
     public $tries = 1;
-    public $timeout = 20;
+    public $timeout = 120;
 
     public function __construct(array $server, array $data, $protocol, int $timestamp)
     {
@@ -31,21 +31,30 @@ class TrafficFetchJob implements ShouldQueue
 
     public function handle(): void
     {
-        $userIds = array_keys($this->data);
+        $processedUserIds = [];
+        $rate = (float) ($this->server['rate'] ?? 1);
 
-        foreach ($this->data as $uid => $v) {
-            User::where('id', $uid)
-                ->incrementEach(
-                    [
-                        'u' => $v[0] * $this->server['rate'],
-                        'd' => $v[1] * $this->server['rate'],
-                    ],
-                    ['t' => time()]
-                );
-        }
-
-        if (!empty($userIds)) {
-            Redis::sadd('traffic:pending_check', ...$userIds);
+        try {
+            foreach ($this->data as $uid => $v) {
+                if (!is_array($v) || !isset($v[0], $v[1]) || !is_numeric($v[0]) || !is_numeric($v[1])) {
+                    continue;
+                }
+                $u = max(0, (int) round((float) $v[0] * $rate));
+                $d = max(0, (int) round((float) $v[1] * $rate));
+                User::where('id', $uid)
+                    ->incrementEach(
+                        [
+                            'u' => $u,
+                            'd' => $d,
+                        ],
+                        ['t' => time()]
+                    );
+                $processedUserIds[] = (int) $uid;
+            }
+        } finally {
+            if (!empty($processedUserIds)) {
+                Redis::sadd('traffic:pending_check', ...$processedUserIds);
+            }
         }
     }
 }

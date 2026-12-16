@@ -59,6 +59,9 @@ class MachineController extends Controller
                 $update['is_active'] = $params['is_active'];
             }
             $machine->update($update);
+            if (array_key_exists('is_active', $update) && !$update['is_active']) {
+                NodeSyncService::pushMachine($machine->id, 'machine.disconnect', ['reason' => 'machine disabled']);
+            }
             return $this->success(true);
         }
 
@@ -88,6 +91,7 @@ class MachineController extends Controller
         $machine = ServerMachine::find($params['id']);
         $token = ServerMachine::generateToken();
         $machine->update(['token' => $token]);
+        NodeSyncService::pushMachine($machine->id, 'machine.disconnect', ['reason' => 'token reset']);
 
         return $this->success(['token' => $token]);
     }
@@ -138,8 +142,9 @@ class MachineController extends Controller
         Server::where('machine_id', $machineId)->update(['machine_id' => null]);
         $machine->delete();
 
-        // Notify with empty node list so WS process cleans up registry
+        // Notify with empty node list and disconnect WS connection
         NodeSyncService::notifyMachineNodesChanged($machineId);
+        NodeSyncService::pushMachine($machineId, 'machine.disconnect', ['reason' => 'machine deleted']);
 
         return $this->success(true);
     }

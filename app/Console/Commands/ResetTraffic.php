@@ -106,41 +106,39 @@ class ResetTraffic extends Command
   private function performReset(): array
   {
     $startTime = microtime(true);
+    $totalProcessed = 0;
     $totalResetCount = 0;
     $errors = [];
 
-    $users = $this->getResetQuery()->get();
+    $this->getResetQuery()
+      ->with('plan')
+      ->chunkById(200, function ($users) use (&$totalProcessed, &$totalResetCount, &$errors) {
+        foreach ($users as $user) {
+          $totalProcessed++;
+          try {
+            $totalResetCount += (int) $this->trafficResetService->checkAndReset($user, TrafficResetLog::SOURCE_CRON);
+          } catch (\Exception $e) {
+            $errors[] = [
+              'user_id' => $user->id,
+              'email' => $user->email,
+              'error' => $e->getMessage(),
+            ];
+            Log::error('用户流量重置失败', [
+              'user_id' => $user->id,
+              'error' => $e->getMessage(),
+            ]);
+          }
+        }
+      });
 
-    if ($users->isEmpty()) {
+    if ($totalProcessed === 0) {
       $this->info("😴 当前没有需要重置的用户");
-      return [
-        'total_processed' => 0,
-        'total_reset' => 0,
-        'error_count' => 0,
-        'duration' => round(microtime(true) - $startTime, 2),
-      ];
-    }
-
-    $this->info("找到 {$users->count()} 个需要重置的用户");
-
-    foreach ($users as $user) {
-      try {
-        $totalResetCount += (int) $this->trafficResetService->checkAndReset($user, TrafficResetLog::SOURCE_CRON);
-      } catch (\Exception $e) {
-        $errors[] = [
-          'user_id' => $user->id,
-          'email' => $user->email,
-          'error' => $e->getMessage(),
-        ];
-        Log::error('用户流量重置失败', [
-          'user_id' => $user->id,
-          'error' => $e->getMessage(),
-        ]);
-      }
+    } else {
+      $this->info("找到 {$totalProcessed} 个需要重置的用户");
     }
 
     return [
-      'total_processed' => $users->count(),
+      'total_processed' => $totalProcessed,
       'total_reset' => $totalResetCount,
       'error_count' => count($errors),
       'duration' => round(microtime(true) - $startTime, 2),

@@ -31,26 +31,45 @@ class TrafficResetService
   /**
    * Perform the traffic reset for a user.
    */
-  public function performReset(User $user, string $triggerSource = TrafficResetLog::SOURCE_MANUAL): bool
+  public function performReset(User $user, string $triggerSource = TrafficResetLog::SOURCE_MANUAL, bool $throwOnFailure = false): bool
   {
+    $inOuterTransaction = DB::transactionLevel() > 0;
     try {
       return DB::transaction(function () use ($user, $triggerSource) {
-        $oldUpload = $user->u ?? 0;
-        $oldDownload = $user->d ?? 0;
+        $lockedUser = User::whereKey($user->id)->lockForUpdate()->first();
+        if (!$lockedUser) {
+          return false;
+        }
+        if ($triggerSource === TrafficResetLog::SOURCE_CRON && (!$lockedUser->next_reset_at || $lockedUser->next_reset_at > time())) {
+          return false;
+        }
+
+        $oldUpload = $lockedUser->u ?? 0;
+        $oldDownload = $lockedUser->d ?? 0;
         $oldTotal = $oldUpload + $oldDownload;
 
-        $nextResetTime = $this->calculateNextResetTime($user);
+        $nextResetTime = $this->calculateNextResetTime($lockedUser);
+        $now = time();
+        $resetCount = ($lockedUser->reset_count ?? 0) + 1;
+        $nextResetAt = $nextResetTime ? $nextResetTime->timestamp : null;
 
-        $user->update([
+        $lockedUser->update([
           'u' => 0,
           'd' => 0,
-          'last_reset_at' => time(),
-          'reset_count' => $user->reset_count + 1,
-          'next_reset_at' => $nextResetTime ? $nextResetTime->timestamp : null,
+          'last_reset_at' => $now,
+          'reset_count' => $resetCount,
+          'next_reset_at' => $nextResetAt,
         ]);
 
-        $this->recordResetLog($user, [
-          'reset_type' => $this->getResetTypeFromPlan($user->plan),
+        // 同步更新传入的 User 实例，避免外层后续 save() 覆盖重置后的字段
+        $user->u = 0;
+        $user->d = 0;
+        $user->last_reset_at = $now;
+        $user->reset_count = $resetCount;
+        $user->next_reset_at = $nextResetAt;
+
+        $this->recordResetLog($lockedUser, [
+          'reset_type' => $this->getResetTypeFromPlan($lockedUser->plan),
           'trigger_source' => $triggerSource,
           'old_upload' => $oldUpload,
           'old_download' => $oldDownload,
@@ -60,8 +79,8 @@ class TrafficResetService
           'new_total' => 0,
         ]);
 
-        $this->clearUserCache($user);
-        HookManager::call('traffic.reset.after', $user);
+        $this->clearUserCache($lockedUser);
+        HookManager::call('traffic.reset.after', $lockedUser);
         return true;
       });
     } catch (\Exception $e) {
@@ -71,6 +90,10 @@ class TrafficResetService
         'error' => $e->getMessage(),
         'trigger_source' => $triggerSource,
       ]);
+
+      if ($throwOnFailure || $inOuterTransaction) {
+        throw $e;
+      }
 
       return false;
     }

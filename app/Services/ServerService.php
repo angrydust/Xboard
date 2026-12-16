@@ -124,8 +124,9 @@ class ServerService
     public static function processTraffic(Server $node, array $traffic): void
     {
         $data = array_filter($traffic, fn($item) =>
-            is_array($item) && count($item) === 2
+            is_array($item) && count($item) === 2 && array_is_list($item)
             && is_numeric($item[0]) && is_numeric($item[1])
+            && $item[0] >= 0 && $item[1] >= 0
         );
 
         if (empty($data)) {
