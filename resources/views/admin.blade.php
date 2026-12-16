@@ -5,6 +5,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{{ $title }}</title>
+  @if(!empty($logo))
+    <link rel="icon" href="{{ $logo }}" />
+    <link rel="shortcut icon" href="{{ $logo }}" />
+    <link rel="apple-touch-icon" href="{{ $logo }}" />
+  @endif
   <script>
     window.settings = {
       base_url: "/",

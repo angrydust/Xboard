@@ -55,15 +55,31 @@ Route::get('/', function (Request $request) {
             Log::info('Theme initialized in public directory', ['theme' => $theme]);
         }
 
+        $logo = admin_setting('logo');
         $renderParams = [
             'title' => admin_setting('app_name', 'Xboard'),
             'theme' => $theme,
             'version' => app(UpdateService::class)->getCurrentVersion(),
             'description' => admin_setting('app_description', 'Xboard is best'),
-            'logo' => admin_setting('logo'),
+            'logo' => $logo,
             'theme_config' => $themeService->getConfig($theme)
         ];
-        return view('theme::' . $theme . '.dashboard', $renderParams);
+        $html = view('theme::' . $theme . '.dashboard', $renderParams)->render();
+        $headClosePos = stripos($html, '</head>');
+        if (
+            is_string($logo)
+            && ($logo = trim($logo)) !== ''
+            && (str_starts_with($logo, 'https://') || str_starts_with($logo, 'http://') || str_starts_with($logo, '/'))
+            && !preg_match('/<link\b[^>]*\brel=["\'](?:shortcut\s+)?icon["\']/i', $html)
+            && $headClosePos !== false
+        ) {
+            $escapedLogo = e($logo);
+            $faviconTags = "<link rel=\"icon\" href=\"{$escapedLogo}\" />\n"
+                . "<link rel=\"shortcut icon\" href=\"{$escapedLogo}\" />\n"
+                . "<link rel=\"apple-touch-icon\" href=\"{$escapedLogo}\" />\n";
+            $html = substr_replace($html, $faviconTags, $headClosePos, 0);
+        }
+        return response($html);
     } catch (Exception $e) {
         Log::error('Theme rendering failed', [
             'theme' => $theme,
@@ -85,6 +101,18 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
         'logo' => admin_setting('logo'),
         'secure_path' => admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))))
     ]);
+});
+
+Route::get('/favicon.ico', function () {
+    $logo = admin_setting('logo');
+    if (
+        is_string($logo)
+        && ($logo = trim($logo)) !== ''
+        && (str_starts_with($logo, 'https://') || str_starts_with($logo, 'http://') || str_starts_with($logo, '/'))
+    ) {
+        return redirect()->away($logo, 302, ['Cache-Control' => 'no-cache']);
+    }
+    return response('', 204);
 });
 
 Route::get('/' . (admin_setting('subscribe_path', 's')) . '/{token}', [\App\Http\Controllers\V1\Client\ClientController::class, 'subscribe'])

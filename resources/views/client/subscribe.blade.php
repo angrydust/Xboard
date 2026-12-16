@@ -5,6 +5,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{ __('Subscribe') }}</title>
+  @if($siteLogo = admin_setting('logo'))
+    <link rel="icon" href="{{ $siteLogo }}" />
+    <link rel="shortcut icon" href="{{ $siteLogo }}" />
+    <link rel="apple-touch-icon" href="{{ $siteLogo }}" />
+  @endif
   <style>
     :root {
       --bg: #ffffff;
