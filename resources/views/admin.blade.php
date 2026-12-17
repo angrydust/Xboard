@@ -88,6 +88,7 @@
 <body>
   <div id="root"></div>
   <script src="/assets/admin-mlkem768.js?v={{ $version }}"></script>
+  <script src="/assets/admin-updater.js?v={{ $version }}"></script>
 </body>
 
 </html>

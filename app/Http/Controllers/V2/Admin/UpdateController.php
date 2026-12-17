@@ -15,14 +15,22 @@ class UpdateController extends Controller
         $this->updateService = $updateService;
     }
 
-    public function checkUpdate()
+    public function checkUpdate(Request $request)
     {
-        return $this->success($this->updateService->checkForUpdates());
+        $force = $request->boolean('force', false);
+        return $this->success($this->updateService->checkForUpdates($force));
     }
 
     public function executeUpdate()
     {
-        $result = $this->updateService->executeUpdate();
-        return $result['success'] ? $this->success($result) : $this->fail([500, $result['message']]);
+        $result = $this->updateService->executeUpdate(false);
+        if (!empty($result['success'])) {
+            return $this->success($result);
+        }
+        return response()->json([
+            'status' => 'fail',
+            'message' => $result['message'] ?? '更新失败',
+            'data' => $result,
+        ], 400);
     }
 }
