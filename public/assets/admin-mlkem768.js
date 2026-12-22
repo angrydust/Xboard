@@ -174,13 +174,9 @@
     var thumb = checkbox.parentElement && checkbox.parentElement.querySelector('[data-xb-switch-thumb]');
     if (!track || !thumb) return;
 
-    if (checkbox.checked) {
-      track.style.backgroundColor = 'hsl(var(--primary, 222.2 47.4% 11.2%))';
-      thumb.style.transform = 'translateX(16px)';
-    } else {
-      track.style.backgroundColor = 'hsl(var(--input, 214.3 31.8% 91.4%))';
-      thumb.style.transform = 'translateX(0px)';
-    }
+    var state = checkbox.checked ? "checked" : "unchecked";
+    track.dataset.state = state;
+    thumb.dataset.state = state;
   }
 
   function syncCheckboxState(force) {
@@ -256,24 +252,11 @@
 
     var track = document.createElement('span');
     track.setAttribute('data-xb-switch-track', '1');
-    track.style.width = '36px';
-    track.style.height = '20px';
-    track.style.borderRadius = '9999px';
-    track.style.display = 'inline-flex';
-    track.style.alignItems = 'center';
-    track.style.padding = '2px';
-    track.style.boxSizing = 'border-box';
-    track.style.transition = 'background-color 150ms ease';
-    track.style.backgroundColor = 'hsl(var(--input, 214.3 31.8% 91.4%))';
+    track.className = "inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors data-[state=checked]:bg-primary data-[state=unchecked]:bg-input";
 
     var thumb = document.createElement('span');
     thumb.setAttribute('data-xb-switch-thumb', '1');
-    thumb.style.width = '16px';
-    thumb.style.height = '16px';
-    thumb.style.borderRadius = '9999px';
-    thumb.style.backgroundColor = '#ffffff';
-    thumb.style.boxShadow = '0 1px 2px rgba(0,0,0,0.2)';
-    thumb.style.transition = 'transform 150ms ease';
+    thumb.className = "pointer-events-none block h-4 w-4 rounded-full bg-background shadow-lg ring-0 transition-transform data-[state=checked]:translate-x-4 data-[state=unchecked]:translate-x-0";
 
     track.appendChild(thumb);
     switchLabel.appendChild(checkbox);
