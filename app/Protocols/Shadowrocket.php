@@ -194,103 +194,112 @@ class Shadowrocket extends AbstractProtocol
     {
         $protocol_settings = $server['protocol_settings'];
         $host = $server['host'];
-        $port = $server['port'];
-        $name = $server['name'];
+        $encryption = data_get($protocol_settings, 'encryption.enabled') === true
+            ? data_get($protocol_settings, 'encryption.encryption')
+            : null;
+        if ($encryption === 'none') {
+            $encryption = null;
+        }
+        // Shadowrocket 将加密方式、UUID 和服务器地址一起编码。
+        $userinfo = base64_encode(($encryption ?? '') . ':' . $uuid . '@' . Helper::wrapIPv6($host) . ':' . $server['port']);
 
         $config = [
+            'remarks' => $server['name'],
             'tfo' => 1,
-            'security' => 'none',
-            'encryption' => match (data_get($protocol_settings, 'encryption.enabled')) {
-                true => data_get($protocol_settings, 'encryption.encryption') ?: 'none',
-                default => 'none'
-            },
-            'type' => data_get($protocol_settings, 'network'),
-            'flow' => data_get($protocol_settings, 'flow'),
+            'udp' => 1,
         ];
+
+        $xtls = match (data_get($protocol_settings, 'flow')) {
+            'xtls-rprx-direct' => 1,
+            'xtls-rprx-vision' => 2,
+            default => null,
+        };
+        if ($xtls !== null) {
+            $config['xtls'] = $xtls;
+        }
 
         // 处理TLS
         switch (data_get($protocol_settings, 'tls')) {
             case 1:
-                $config['security'] = 'tls';
+                $config['tls'] = 1;
                 if (data_get($protocol_settings, 'tls_settings.allow_insecure')) {
                     $config['allowInsecure'] = '1';
                 }
                 if ($serverName = data_get($protocol_settings, 'tls_settings.server_name')) {
-                    $config['sni'] = $serverName;
-                }
-                if (data_get($protocol_settings, 'utls.enabled') && ($fp = Helper::getTlsFingerprint(data_get($protocol_settings, 'utls')))) {
-                    $config['fp'] = $fp;
+                    $config['peer'] = $serverName;
                 }
                 break;
             case 2: // reality
-                $config['security'] = 'reality';
+                $config['tls'] = 1;
+                $config['peer'] = data_get($protocol_settings, 'reality_settings.server_name');
                 $config['pbk'] = data_get($protocol_settings, 'reality_settings.public_key');
                 $config['sid'] = data_get($protocol_settings, 'reality_settings.short_id');
-                $config['sni'] = data_get($protocol_settings, 'reality_settings.server_name');
-                if (data_get($protocol_settings, 'utls.enabled') && ($fp = Helper::getTlsFingerprint(data_get($protocol_settings, 'utls')))) {
-                    $config['fp'] = $fp;
-                }
                 break;
-            default:
-                break;
+        }
+        if (isset($config['tls']) && data_get($protocol_settings, 'utls.enabled') && ($fp = Helper::getTlsFingerprint(data_get($protocol_settings, 'utls')))) {
+            $config['fingerprint'] = $fp === 'chrome' ? 'Chrome' : $fp;
         }
         // 处理传输协议
         switch (data_get($protocol_settings, 'network')) {
             case 'tcp':
-                // 标准 VLESS URI 用 headerType 表示 TCP(RAW) 的 HTTP 伪装头
                 $headerType = data_get($protocol_settings, 'network_settings.header.type');
                 if (is_string($headerType) && $headerType !== '' && $headerType !== 'none') {
-                    $config['headerType'] = $headerType;
+                    $config['obfs'] = $headerType;
                     $config['path'] = self::pickRandomOrString(
                         data_get($protocol_settings, 'network_settings.header.request.path'),
                         '/'
                     );
-                    $config['host'] = self::pickRandomOrString(
+                    $config['obfsParam'] = self::pickRandomOrString(
                         data_get($protocol_settings, 'network_settings.header.request.headers.Host'),
                         'www.example.com'
                     );
                 }
                 break;
             case 'ws':
+                $config['obfs'] = 'websocket';
                 if ($path = data_get($protocol_settings, 'network_settings.path')) {
                     $config['path'] = $path;
                 }
                 if ($wsHost = data_get($protocol_settings, 'network_settings.headers.Host')) {
-                    $config['host'] = $wsHost;
+                    $config['obfsParam'] = $wsHost;
                 }
                 break;
             case 'grpc':
+                $config['obfs'] = 'grpc';
                 if ($serviceName = data_get($protocol_settings, 'network_settings.serviceName')) {
-                    $config['serviceName'] = $serviceName;
+                    $config['path'] = $serviceName;
                 }
+                $config['host'] = $config['peer'] ?? $host;
                 break;
             case 'h2':
-                $config['type'] = 'http';
+                $config['obfs'] = 'h2';
                 if ($path = data_get($protocol_settings, 'network_settings.path')) {
                     $config['path'] = $path;
                 }
                 if ($h2Host = data_get($protocol_settings, 'network_settings.host')) {
-                    $config['host'] = is_array($h2Host) ? implode(',', $h2Host) : $h2Host;
+                    $config['obfsParam'] = is_array($h2Host) ? implode(',', $h2Host) : $h2Host;
                 }
                 break;
             case 'kcp':
-                // KCP 的 header 与 seed 使用独立字段，不能覆盖 type 表示的 transport
-                $config['headerType'] = data_get($protocol_settings, 'network_settings.header.type', 'none');
+                $config['obfs'] = 'kcp';
+                $config['type'] = data_get($protocol_settings, 'network_settings.header.type', 'none');
                 if ($seed = data_get($protocol_settings, 'network_settings.seed')) {
-                    $config['seed'] = $seed;
+                    $config['path'] = $seed;
                 }
                 break;
             case 'httpupgrade':
+                $config['obfs'] = 'httpupgrade';
                 if ($path = data_get($protocol_settings, 'network_settings.path')) {
                     $config['path'] = $path;
                 }
-                $config['host'] = data_get($protocol_settings, 'network_settings.host') ?: $host;
+                $config['obfsParam'] = data_get($protocol_settings, 'network_settings.host') ?: $host;
                 break;
             case 'xhttp':
+                $config['obfs'] = 'xhttp';
                 if ($path = data_get($protocol_settings, 'network_settings.path')) {
                     $config['path'] = $path;
                 }
-                $config['host'] = data_get($protocol_settings, 'network_settings.host') ?: $host;
+                $config['obfsParam'] = data_get($protocol_settings, 'network_settings.host') ?: $host;
                 if ($mode = data_get($protocol_settings, 'network_settings.mode', 'auto')) {
                     $config['mode'] = $mode;
                 }
@@ -300,10 +309,8 @@ class Shadowrocket extends AbstractProtocol
                 break;
         }
 
-        $user = $uuid . '@' . Helper::wrapIPv6($host) . ':' . $port;
         $query = http_build_query($config, '', '&', PHP_QUERY_RFC3986);
-        $fragment = rawurlencode($name);
-        return sprintf("vless://%s?%s#%s\r\n", $user, $query, $fragment);
+        return "vless://{$userinfo}?{$query}\r\n";
     }
 
     public static function buildTrojan($password, $server)

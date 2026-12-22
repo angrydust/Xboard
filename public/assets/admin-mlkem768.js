@@ -33,7 +33,7 @@
 
   function patchSavePayload(rawBody) {
     var checkbox = getActiveCheckbox();
-    if (!checkbox || typeof rawBody !== 'string') {
+    if (!checkbox || checkbox.dataset.userTouched !== '1' || typeof rawBody !== 'string') {
       return rawBody;
     }
     try {
@@ -132,7 +132,15 @@
     var host = findFormValue(form, 'host');
     var port = findFormValue(form, 'port');
 
-    // 1. Strong match by public_key / private_key
+    // Nodes on the same server can share REALITY keys.
+    if (name && host) {
+      var exact = nodesCache.find(function (node) {
+        return node && node.name === name && node.host === host &&
+          (!port || String(node.port) === port);
+      });
+      if (exact) return exact;
+    }
+
     if (pubKey || privKey) {
       for (var i = 0; i < nodesCache.length; i++) {
         var n = nodesCache[i];
@@ -147,22 +155,7 @@
       }
     }
 
-    // 2. Fallback match by name + host + port
-    if (name && host) {
-      for (var j = 0; j < nodesCache.length; j++) {
-        var node = nodesCache[j];
-        if (!node) continue;
-        if (
-          String(node.name || '') === name &&
-          String(node.host || '') === host &&
-          (!port || String(node.port || '') === port)
-        ) {
-          return node;
-        }
-      }
-    }
-
-    // 3. Fallback match by short_id + host
+    // Fallback match by short_id + host
     if (shortId && host) {
       for (var k = 0; k < nodesCache.length; k++) {
         var item = nodesCache[k];
@@ -195,7 +188,7 @@
     if (!checkbox) return;
     if (!force && checkbox.dataset.userTouched === '1') return;
 
-    var form = checkbox.closest('form');
+    var form = checkbox.closest('[role="dialog"]') || checkbox.closest('form');
     var matched = matchCurrentNode(form);
     var enabled = Boolean(
       matched &&

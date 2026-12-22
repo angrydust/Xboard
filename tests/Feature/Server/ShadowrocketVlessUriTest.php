@@ -9,7 +9,7 @@ class ShadowrocketVlessUriTest extends TestCase
 {
     private const UUID = '00000000-0000-0000-0000-000000000001';
 
-    public function test_vless_encryption_tls_xhttp_uri_uses_standard_format(): void
+    public function test_vless_encryption_tls_xhttp_uri_uses_shadowrocket_format(): void
     {
         $uri = Shadowrocket::buildVless(self::UUID, $this->makeServer([
             'name' => 'xhttp node',
@@ -35,28 +35,24 @@ class ShadowrocketVlessUriTest extends TestCase
             ],
         ]));
 
-        $this->assertStringStartsWith('vless://' . self::UUID . '@', $uri);
+        $this->assertSame('test-client-encryption:' . self::UUID . '@example.com:443', $this->decodeUserinfo($uri));
         $this->assertStringContainsString('tfo=1', $uri);
-        $this->assertStringContainsString('encryption=test-client-encryption', $uri);
-        $this->assertStringContainsString('security=tls', $uri);
-        $this->assertStringContainsString('sni=example.com', $uri);
-        $this->assertStringContainsString('flow=xtls-rprx-vision', $uri);
-        $this->assertStringContainsString('type=xhttp', $uri);
+        $this->assertStringContainsString('udp=1', $uri);
+        $this->assertStringContainsString('tls=1', $uri);
+        $this->assertStringContainsString('peer=example.com', $uri);
+        $this->assertStringContainsString('xtls=2', $uri);
+        $this->assertStringContainsString('fingerprint=Chrome', $uri);
+        $this->assertStringContainsString('obfs=xhttp', $uri);
         $this->assertStringContainsString('path=%2Ftest-path', $uri);
-        $this->assertStringContainsString('host=example.com', $uri);
+        $this->assertStringContainsString('obfsParam=example.com', $uri);
         $this->assertStringContainsString('mode=auto', $uri);
-
-        $this->assertStringNotContainsString('BASE64(auto:', $uri);
-        $this->assertStringNotContainsString(
-            base64_encode('auto:' . self::UUID . '@example.com:443'),
-            $uri
-        );
+        $this->assertStringContainsString('remarks=xhttp%20node', $uri);
         $this->assertStringNotContainsString('test-server-decryption', $uri);
-        $this->assertStringNotContainsString('remark=', $uri);
-        $this->assertStringNotContainsString('obfs=xhttp', $uri);
+        $this->assertStringNotContainsString('security=', $uri);
+        $this->assertStringNotContainsString('#', $uri);
     }
 
-    public function test_vless_encryption_disabled_outputs_none(): void
+    public function test_vless_encryption_disabled_outputs_empty_prefix(): void
     {
         $uri = Shadowrocket::buildVless(self::UUID, $this->makeServer([
             'protocol_settings' => [
@@ -71,12 +67,12 @@ class ShadowrocketVlessUriTest extends TestCase
             ],
         ]));
 
-        $this->assertStringContainsString('encryption=none', $uri);
+        $this->assertSame(':' . self::UUID . '@example.com:443', $this->decodeUserinfo($uri));
         $this->assertStringNotContainsString('test-client-encryption', $uri);
         $this->assertStringNotContainsString('test-server-decryption', $uri);
     }
 
-    public function test_vless_encryption_enabled_without_client_value_falls_back_to_none(): void
+    public function test_vless_encryption_enabled_without_client_value_falls_back_to_empty_prefix(): void
     {
         $uri = Shadowrocket::buildVless(self::UUID, $this->makeServer([
             'protocol_settings' => [
@@ -91,13 +87,15 @@ class ShadowrocketVlessUriTest extends TestCase
             ],
         ]));
 
-        $this->assertStringContainsString('encryption=none', $uri);
+        $this->assertSame(':' . self::UUID . '@example.com:443', $this->decodeUserinfo($uri));
         $this->assertStringNotContainsString('test-server-decryption', $uri);
     }
 
     public function test_vless_reality_uri(): void
     {
         $uri = Shadowrocket::buildVless(self::UUID, $this->makeServer([
+            'host' => 'node.example.com',
+            'port' => 8443,
             'protocol_settings' => [
                 'tls' => 2,
                 'utls' => ['enabled' => true, 'fingerprint' => 'chrome'],
@@ -110,13 +108,19 @@ class ShadowrocketVlessUriTest extends TestCase
             ],
         ]));
 
-        $this->assertStringStartsWith('vless://' . self::UUID . '@', $uri);
-        $this->assertStringContainsString('security=reality', $uri);
-        $this->assertStringContainsString('sni=example.com', $uri);
-        $this->assertStringContainsString('pbk=test-public-key', $uri);
-        $this->assertStringContainsString('sid=test-short-id', $uri);
-        $this->assertStringContainsString('fp=chrome', $uri);
-        $this->assertStringContainsString('encryption=none', $uri);
+        $this->assertSame(':' . self::UUID . '@node.example.com:8443', $this->decodeUserinfo($uri));
+        $this->assertSame([
+            'remarks' => 'test-node',
+            'tfo' => '1',
+            'udp' => '1',
+            'tls' => '1',
+            'peer' => 'example.com',
+            'pbk' => 'test-public-key',
+            'sid' => 'test-short-id',
+            'fingerprint' => 'Chrome',
+        ], $this->parseQuery($uri));
+        $this->assertStringEndsWith("\r\n", $uri);
+        $this->assertStringNotContainsString('#', $uri);
     }
 
     public function test_vless_ws_uri(): void
@@ -133,10 +137,9 @@ class ShadowrocketVlessUriTest extends TestCase
             ],
         ]));
 
-        $this->assertStringContainsString('type=ws', $uri);
+        $this->assertStringContainsString('obfs=websocket', $uri);
         $this->assertStringContainsString('path=%2Fws-path', $uri);
-        $this->assertStringContainsString('host=example.com', $uri);
-        $this->assertStringNotContainsString('obfs=websocket', $uri);
+        $this->assertStringContainsString('obfsParam=example.com', $uri);
     }
 
     public function test_vless_grpc_uri(): void
@@ -150,9 +153,29 @@ class ShadowrocketVlessUriTest extends TestCase
             ],
         ]));
 
-        $this->assertStringContainsString('type=grpc', $uri);
-        $this->assertStringContainsString('serviceName=test-service', $uri);
-        $this->assertStringNotContainsString('obfs=grpc', $uri);
+        $this->assertStringContainsString('obfs=grpc', $uri);
+        $this->assertStringContainsString('path=test-service', $uri);
+        $this->assertStringContainsString('host=example.com', $uri);
+    }
+
+    public function test_vless_h2_and_httpupgrade_use_obfs_fields(): void
+    {
+        foreach (['h2', 'httpupgrade'] as $network) {
+            $uri = Shadowrocket::buildVless(self::UUID, $this->makeServer([
+                'protocol_settings' => [
+                    'network' => $network,
+                    'network_settings' => [
+                        'path' => '/upgrade',
+                        'host' => 'transport.example.com',
+                    ],
+                ],
+            ]));
+
+            $query = $this->parseQuery($uri);
+            $this->assertSame($network, $query['obfs']);
+            $this->assertSame('/upgrade', $query['path']);
+            $this->assertSame('transport.example.com', $query['obfsParam']);
+        }
     }
 
     public function test_vless_ipv6_host_is_wrapped(): void
@@ -166,13 +189,13 @@ class ShadowrocketVlessUriTest extends TestCase
             ],
         ]));
 
-        $this->assertStringStartsWith('vless://' . self::UUID . '@[2001:db8::1]:443?', $uri);
+        $this->assertSame(':' . self::UUID . '@[2001:db8::1]:443', $this->decodeUserinfo($uri));
     }
 
-    public function test_vless_name_is_encoded_in_fragment(): void
+    public function test_vless_name_is_encoded_in_remarks(): void
     {
         $uri = Shadowrocket::buildVless(self::UUID, $this->makeServer([
-            'name' => '中文 节点',
+            'name' => '中文 节点🇸🇬',
             'protocol_settings' => [
                 'tls' => 1,
                 'tls_settings' => ['server_name' => 'example.com'],
@@ -180,11 +203,12 @@ class ShadowrocketVlessUriTest extends TestCase
             ],
         ]));
 
-        $this->assertStringContainsString('#' . rawurlencode('中文 节点'), $uri);
+        $this->assertStringContainsString('remarks=' . rawurlencode('中文 节点🇸🇬'), $uri);
         $this->assertStringNotContainsString('中文 节点', $uri);
+        $this->assertSame('中文 节点🇸🇬', $this->parseQuery($uri)['remarks']);
     }
 
-    public function test_vless_tcp_http_header_is_mapped_to_standard_fields(): void
+    public function test_vless_tcp_http_header_is_mapped_to_shadowrocket_fields(): void
     {
         $uri = Shadowrocket::buildVless(self::UUID, $this->makeServer([
             'protocol_settings' => [
@@ -203,19 +227,14 @@ class ShadowrocketVlessUriTest extends TestCase
             ],
         ]));
 
-        $this->assertStringContainsString('type=tcp', $uri);
-        $this->assertStringContainsString('headerType=http', $uri);
+        $this->assertStringContainsString('obfs=http', $uri);
         $this->assertStringContainsString('path=%2Fheader-path', $uri);
-        $this->assertStringContainsString('host=example.com', $uri);
+        $this->assertStringContainsString('obfsParam=example.com', $uri);
 
         $query = $this->parseQuery($uri);
-        $this->assertSame('tcp', $query['type']);
-        $this->assertSame('http', $query['headerType']);
+        $this->assertSame('http', $query['obfs']);
         $this->assertSame('/header-path', $query['path']);
-        $this->assertSame('example.com', $query['host']);
-
-        $this->assertStringNotContainsString('obfs=', $uri);
-        $this->assertStringNotContainsString('obfsParam=', $uri);
+        $this->assertSame('example.com', $query['obfsParam']);
     }
 
     public function test_vless_tcp_plain_header_emits_no_header_fields(): void
@@ -231,13 +250,12 @@ class ShadowrocketVlessUriTest extends TestCase
             ],
         ]));
 
-        $this->assertStringContainsString('type=tcp', $uri);
-        $this->assertStringNotContainsString('headerType=', $uri);
+        $this->assertStringNotContainsString('type=', $uri);
         $this->assertStringNotContainsString('path=', $uri);
         $this->assertStringNotContainsString('obfs=', $uri);
     }
 
-    public function test_vless_kcp_keeps_transport_and_uses_header_type_and_seed(): void
+    public function test_vless_kcp_uses_shadowrocket_header_type_and_seed(): void
     {
         $uri = Shadowrocket::buildVless(self::UUID, $this->makeServer([
             'protocol_settings' => [
@@ -249,16 +267,14 @@ class ShadowrocketVlessUriTest extends TestCase
             ],
         ]));
 
-        $this->assertStringContainsString('type=kcp', $uri);
-        $this->assertStringContainsString('headerType=srtp', $uri);
-        $this->assertStringContainsString('seed=test-seed', $uri);
+        $this->assertStringContainsString('obfs=kcp', $uri);
+        $this->assertStringContainsString('type=srtp', $uri);
+        $this->assertStringContainsString('path=test-seed', $uri);
 
         $query = $this->parseQuery($uri);
-        $this->assertSame('kcp', $query['type']);
-        $this->assertSame('srtp', $query['headerType']);
-        $this->assertSame('test-seed', $query['seed']);
-
-        $this->assertStringNotContainsString('obfs=kcp', $uri);
+        $this->assertSame('kcp', $query['obfs']);
+        $this->assertSame('srtp', $query['type']);
+        $this->assertSame('test-seed', $query['path']);
     }
 
     public function test_vless_tfo_is_emitted(): void
@@ -272,7 +288,51 @@ class ShadowrocketVlessUriTest extends TestCase
         ]));
 
         $this->assertStringContainsString('tfo=1', $uri);
-        $this->assertStringNotContainsString('remark=', $uri);
+        $this->assertStringContainsString('udp=1', $uri);
+        $this->assertStringContainsString('remarks=test-node', $uri);
+    }
+
+    public function test_vless_flow_does_not_enable_tls(): void
+    {
+        $uri = Shadowrocket::buildVless(self::UUID, $this->makeServer([
+            'protocol_settings' => [
+                'tls' => 0,
+                'flow' => 'xtls-rprx-vision',
+                'utls' => ['enabled' => true, 'fingerprint' => 'chrome'],
+                'network' => 'tcp',
+            ],
+        ]));
+
+        $query = $this->parseQuery($uri);
+        $this->assertSame('2', $query['xtls']);
+        $this->assertArrayNotHasKey('tls', $query);
+        $this->assertArrayNotHasKey('fingerprint', $query);
+    }
+
+    public function test_vless_tls_with_disabled_utls_omits_fingerprint(): void
+    {
+        $uri = Shadowrocket::buildVless(self::UUID, $this->makeServer([
+            'protocol_settings' => [
+                'tls' => 1,
+                'tls_settings' => ['allow_insecure' => true],
+                'utls' => ['enabled' => false, 'fingerprint' => 'chrome'],
+                'network' => 'tcp',
+            ],
+        ]));
+
+        $query = $this->parseQuery($uri);
+        $this->assertSame('1', $query['tls']);
+        $this->assertSame('1', $query['allowInsecure']);
+        $this->assertArrayNotHasKey('fingerprint', $query);
+    }
+
+    private function decodeUserinfo(string $uri): string
+    {
+        $this->assertStringStartsWith('vless://', $uri);
+        $userinfo = explode('?', substr($uri, strlen('vless://')), 2)[0];
+        $decoded = base64_decode($userinfo, true);
+        $this->assertIsString($decoded);
+        return $decoded;
     }
 
     private function makeServer(array $overrides = []): array
